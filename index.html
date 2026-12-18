@@ -74,6 +74,11 @@
   <button id="kickBtn">KICK</button>
 </div>
 
+<div id="fulltime" class="overlay hidden">
+  <h1 id="ftTitle">FULL TIME</h1>
+  <button id="btnAgain">▶️ Play again</button>
+</div>
+
 <div id="menu" class="overlay">
   <h1>Hax<span>Teams</span> ⚽</h1>
   <div class="sub">Pick a mode — and play on a call</div>
@@ -121,10 +126,13 @@ const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d");
 
 // --- field geometry (haxball-ish) ---
-const FW = 840, FH = 460;
-const CORNER_R = 85;
-const GOAL_HALF = 70;
-const GOAL_DEPTH = 42;
+// --- field geometry (haxball "classic" stadium, from stadiums/classic.hbs) ---
+const FW = 740, FH = 340;          // pitch 740×340, straight walls (cornerRadius 0)
+const GOAL_HALF = 64;              // goal mouth half-width (128 wide)
+const GOAL_DEPTH = 30;             // goal recess depth (goalNet)
+const GOAL_POST_R = 8;             // goal posts are physical discs
+const KICKOFF_R = 75;              // kickOffRadius — center circle
+const SPAWN_DIST = 170;            // spawnDistance
 const PR = 15, BR = 10;   // player / ball radius (haxball values)
 const PM = 2, BM = 1;     // masses (haxball invMass: player 0.5, ball 1)
 
@@ -134,11 +142,13 @@ const PLAYER_FRICTION = 0.96;     // damping = 0.96 → terminal speed ≈ 2.4, 
 const PLAYER_MAX_SPEED = 3.0;     // sanity clamp only; haxball itself has none
 const BALL_FRICTION = 0.99;       // ball damping = 0.99
 const BALL_MAX_SPEED = 16;
-const E_WALL_BALL = 0.5, E_WALL_PLAYER = 0.2;   // wall bCoef = 0 in haxball → walls barely bounce
+// ballArea walls bCoef = 1 → ball bounce = 0.5×1 = 0.5; outer planes 0.1
+const E_WALL_BALL = 0.5, E_WALL_PLAYER = 0.25;
 // haxball solver: restitution = bCoefA * bCoefB (0.5 * 0.5 = 0.25 for every pair)
-const E_BALL_BALL = 0.25, E_PLAYER_BALL = 0.25, E_PLAYER_PLAYER = 0.25;
+const E_BALL_BALL = 0.25, E_PLAYER_BALL = 0.25, E_PLAYER_PLAYER = 0.25, E_POST = 0.25;
 const KICK_POWER = 5;             // kickStrength = 5
 const KICK_REACH = PR + BR + 8;
+const MATCH_TIME = 300;           // 5-minute match
 const FIXED_DT = 1000 / 60;
 
 const TEAM_COLOR = { blue: "#098bc3", red: "#e56e56" };   // haxball team colors (from bundle)
@@ -149,8 +159,16 @@ let mode = null;            // 'pvp' | 'bot' | 'online'
 let state = "menu";         // menu | lobby | play | goal
 let players = [];           // {id, name, team, color, pos, vel, facing, kickPressed, local, bot, lastIn}
 const ball = { pos: {x:0,y:0}, vel: {x:0,y:0}, r: BR, mass: BM };
+// goal posts are physical discs in haxball (trait goalPost: radius 8, invMass 0, bCoef 0.5)
+const POSTS = [
+  { pos: {x: -FW / 2, y: -GOAL_HALF}, vel: {x:0,y:0}, r: GOAL_POST_R, invMass: 0 },
+  { pos: {x: -FW / 2, y:  GOAL_HALF}, vel: {x:0,y:0}, r: GOAL_POST_R, invMass: 0 },
+  { pos: {x:  FW / 2, y: -GOAL_HALF}, vel: {x:0,y:0}, r: GOAL_POST_R, invMass: 0 },
+  { pos: {x:  FW / 2, y:  GOAL_HALF}, vel: {x:0,y:0}, r: GOAL_POST_R, invMass: 0 },
+];
 let score = { left: 0, right: 0 };
 let goalTimer = 0, goalText = "";
+let matchTime = MATCH_TIME, fullTimeText = "";
 const remoteInputs = new Map(); // player id -> {d:[ix,iy], kp, kh}
 
 // --- networking: WebRTC peer-to-peer (first player = orchestrator/host).
@@ -183,8 +201,8 @@ function makePlayer(id, name, team, local) {
 function resetKickoff() {
   const blues = players.filter(p => p.team === "blue");
   const reds = players.filter(p => p.team === "red");
-  blues.forEach((p, i) => { p.pos = {x: -130 - i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:1,y:0}; p.carrying = false; });
-  reds.forEach((p, i) => { p.pos = {x: 130 + i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:-1,y:0}; p.carrying = false; });
+  blues.forEach((p, i) => { p.pos = {x: -SPAWN_DIST - i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:1,y:0}; p.carrying = false; });
+  reds.forEach((p, i) => { p.pos = {x: SPAWN_DIST + i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:-1,y:0}; p.carrying = false; });
   ball.pos = {x:0,y:0}; ball.vel = {x:0,y:0};
 }
 
@@ -329,6 +347,7 @@ function startLocal(m) {
   ];
   players[1].bot = (m === "bot");
   score = { left: 0, right: 0 };
+  matchTime = MATCH_TIME;
   resetKickoff();
   show(null);
   state = "play";
@@ -506,6 +525,7 @@ function setStatus(s) { document.getElementById("lobbyStatus").textContent = s; 
 function hostStart() {
   players = roomMeta.map(r => makePlayer(r.id, r.name, r.team, r.id === myId));
   score = { left: 0, right: 0 };
+  matchTime = MATCH_TIME;
   resetKickoff();
   show(null);
   state = "play";
@@ -515,6 +535,8 @@ function hostStart() {
 function applyState(m) {
   if (!isHost) {
     if (!players.length) syncRosterPlayers();
+    if (m.tf) { fullTimeText = m.tf; state = "fulltime"; return; }
+    if (state === "fulltime") state = "play";
     for (const arr of m.p) {
       const p = players.find(pl => pl.id === arr[0]);
       if (!p) continue;
@@ -559,8 +581,10 @@ function collideCircles(a, b, e) {
   const overlap = a.r + b.r - d;
   if (overlap <= 0) return;
   const nx = dx / d, ny = dy / d;
-  const invA = 1 / a.mass, invB = 1 / b.mass;
+  const invA = a.invMass !== undefined ? a.invMass : 1 / a.mass;
+  const invB = b.invMass !== undefined ? b.invMass : 1 / b.mass;
   const total = invA + invB;
+  if (total === 0) return;
   a.pos.x -= nx * overlap * (invA / total);
   a.pos.y -= ny * overlap * (invA / total);
   b.pos.x += nx * overlap * (invB / total);
@@ -580,32 +604,18 @@ function wallCollide(body, e) {
     const vn = v.x * nx.x + v.y * nx.y;
     if (vn > 0) { v.x -= (1 + e) * vn * nx.x; v.y -= (1 + e) * vn * nx.y; }
   };
-  if (Math.abs(p.x) <= hw - CORNER_R) {
-    if (p.y < -hh + r) { p.y = -hh + r; reflect({x:0,y:1}); }
-    if (p.y >  hh - r) { p.y =  hh - r; reflect({x:0,y:-1}); }
-  }
+  // straight top/bottom walls (classic stadium: cornerRadius 0)
+  if (p.y < -hh + r) { p.y = -hh + r; reflect({x:0,y:1}); }
+  if (p.y >  hh - r) { p.y =  hh - r; reflect({x:0,y:-1}); }
+  // left/right walls; the goal mouth is an opening
   const inGoalMouth = Math.abs(p.y) < GOAL_HALF;
-  if (Math.abs(p.y) <= hh - CORNER_R) {
-    if (p.x < -hw + r && !inGoalMouth) { p.x = -hw + r; reflect({x:1,y:0}); }
-    if (p.x >  hw - r && !inGoalMouth) { p.x =  hw - r; reflect({x:-1,y:0}); }
-  }
-  if (inGoalMouth && body === ball) {
+  if (!inGoalMouth) {
+    if (p.x < -hw + r) { p.x = -hw + r; reflect({x:1,y:0}); }
+    if (p.x >  hw - r) { p.x =  hw - r; reflect({x:-1,y:0}); }
+  } else if (body === ball) {
+    // inside the goal recess: the net barely bounces (goalNet bCoef 0.1)
     if (p.x < -hw - GOAL_DEPTH + r) { p.x = -hw - GOAL_DEPTH + r; reflect({x:1,y:0}); }
     if (p.x >  hw + GOAL_DEPTH - r) { p.x =  hw + GOAL_DEPTH - r; reflect({x:-1,y:0}); }
-  }
-  for (const [sx, sy] of [[1,1],[-1,1],[1,-1],[-1,-1]]) {
-    if (p.x * sx > hw - CORNER_R && p.y * sy > hh - CORNER_R) {
-      const cx = sx * (hw - CORNER_R), cy = sy * (hh - CORNER_R);
-      let dx = p.x - cx, dy = p.y - cy;
-      let d = Math.hypot(dx, dy);
-      const maxD = CORNER_R - r;
-      if (d > maxD) {
-        if (d < 0.0001) { dx = -sx; dy = -sy; d = 1; }
-        const nx = dx / d, ny = dy / d;
-        p.x = cx + nx * maxD; p.y = cy + ny * maxD;
-        reflect({x:nx, y:ny});
-      }
-    }
   }
 }
 
@@ -709,6 +719,12 @@ function step() {
   }
   if (state !== "play") return;
 
+  // match timer
+  if (isHost || mode !== "online") {
+    matchTime -= FIXED_DT / 1000;
+    if (matchTime <= 0) { matchTime = 0; endMatch(); return; }
+  }
+
   for (const pl of players) {
     const [ix, iy, kp, kh] = getInput(pl);
     movePlayer(pl, ix, iy, kp, kh);
@@ -725,6 +741,10 @@ function step() {
       collideCircles(players[i], players[j], E_PLAYER_PLAYER);
     }
     if (!players[i].carrying) collideCircles(players[i], ball, E_PLAYER_BALL);
+    for (const post of POSTS) {
+      collideCircles(players[i], post, E_POST);
+      collideCircles(ball, post, E_POST);
+    }
   }
   wallCollide(ball, E_WALL_BALL);
 
@@ -738,9 +758,23 @@ function step() {
   }
 }
 
+function endMatch() {
+  fullTimeText = score.left > score.right ? "FULL TIME — BLUE WINS! 🔵"
+               : score.right > score.left ? "FULL TIME — RED WINS! 🔴"
+               : "FULL TIME — DRAW!";
+  state = "fulltime";
+}
+document.getElementById("btnAgain").onclick = () => {
+  score = { left: 0, right: 0 };
+  matchTime = MATCH_TIME;
+  resetKickoff();
+  state = "play";
+};
+
 function packState() {
   return {
     t: "st",
+    tf: state === "fulltime" ? fullTimeText : null,
     p: players.map(p => [p.id, +p.pos.x.toFixed(1), +p.pos.y.toFixed(1),
                          +p.vel.x.toFixed(2), +p.vel.y.toFixed(2),
                          +p.facing.x.toFixed(2), +p.facing.y.toFixed(2)]),
@@ -759,18 +793,9 @@ addEventListener("resize", resize);
 resize();
 
 function stadiumPath(g) {
-  const hw = FW / 2, hh = FH / 2, r = CORNER_R;
+  const hw = FW / 2, hh = FH / 2;
   g.beginPath();
-  g.moveTo(-hw + r, -hh);
-  g.lineTo(hw - r, -hh);
-  g.arc(hw - r, -hh + r, r, -Math.PI / 2, 0);
-  g.lineTo(hw, hh - r);
-  g.arc(hw - r, hh - r, r, 0, Math.PI / 2);
-  g.lineTo(-hw + r, hh);
-  g.arc(-hw + r, hh - r, r, Math.PI / 2, Math.PI);
-  g.lineTo(-hw, -hh + r);
-  g.arc(-hw + r, -hh + r, r, Math.PI, Math.PI * 1.5);
-  g.closePath();
+  g.rect(-hw, -hh, FW, FH);
 }
 
 function draw() {
@@ -811,7 +836,7 @@ function draw() {
   ctx.moveTo(0, -FH / 2); ctx.lineTo(0, FH / 2);
   ctx.strokeStyle = "#e8f0e8"; ctx.lineWidth = 2.5; ctx.stroke();
   ctx.beginPath();
-  ctx.arc(0, 0, 62, 0, Math.PI * 2);
+  ctx.arc(0, 0, KICKOFF_R, 0, Math.PI * 2);
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(0, 0, 5, 0, Math.PI * 2);
@@ -826,6 +851,16 @@ function draw() {
     ctx.lineTo(s * (FW / 2 + GOAL_DEPTH), -GOAL_HALF);
     ctx.lineTo(s * (FW / 2 + GOAL_DEPTH), GOAL_HALF);
     ctx.lineTo(s * FW / 2, GOAL_HALF);
+    ctx.stroke();
+  }
+  // goal posts (physical discs, haxball colors)
+  for (const post of POSTS) {
+    ctx.beginPath();
+    ctx.arc(post.pos.x, post.pos.y, GOAL_POST_R, 0, Math.PI * 2);
+    ctx.fillStyle = post.pos.x < 0 ? "#FFCCCC" : "#CCCCFF";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(0,0,0,0.3)";
+    ctx.lineWidth = 1.5;
     ctx.stroke();
   }
 
@@ -859,6 +894,12 @@ function draw() {
   ctx.fillText(":", sw / 2, 12 + 22);
   ctx.fillStyle = "#e89089"; ctx.textAlign = "left";
   ctx.fillText(score.right, sw / 2 + 18, 12 + 22);
+  // match timer
+  const tm = Math.max(0, matchTime);
+  ctx.fillStyle = "rgba(255,255,255,0.75)";
+  ctx.font = "bold 18px 'Segoe UI', sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(Math.floor(tm / 60) + ":" + String(Math.floor(tm % 60)).padStart(2, "0"), sw / 2, 76);
 
   if (state === "goal" && goalText) {
     ctx.fillStyle = "rgba(0,0,0,0.5)";
@@ -892,6 +933,14 @@ function draw() {
   document.getElementById("touch").style.display =
     (isTouch && (state === "play" || state === "goal") && players.some(p => p.local))
       ? "block" : "none";
+
+  // full-time overlay
+  const ft = document.getElementById("fulltime");
+  ft.style.display = state === "fulltime" ? "flex" : "none";
+  if (state === "fulltime") {
+    document.getElementById("ftTitle").textContent = fullTimeText || "FULL TIME";
+    document.getElementById("btnAgain").style.display = isHost ? "" : "none";
+  }
 }
 
 function roundRect(x, y, w, h, r) {
@@ -948,7 +997,7 @@ function frame(t) {
     }
     step();
     // host broadcasts state to all players
-    if (isHost && (state === "play" || state === "goal")) {
+    if (isHost && (state === "play" || state === "goal" || state === "fulltime")) {
       const msg = packState();
       for (const p of roomMeta) if (p.conn && p.conn.open) p.conn.send(msg);
     }

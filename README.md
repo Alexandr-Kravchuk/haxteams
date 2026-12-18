@@ -44,3 +44,11 @@ host's state. Everyone else renders it.
   created/joined until it recovers.
 - No reconnection after a refresh — you rejoin as a new player.
 - Spectators: none (join = play).
+## Rules
+
+- Match timer: **5:00** countdown; at 0:00 — FULL TIME overlay with the result and a
+  "Play again" button (host). Haxball classic stadium: 740×340 pitch with straight
+  walls, goal mouth 128 wide with physical goal posts, goal net that barely bounces
+  the ball (bCoef 0.1), kickoff spawns at distance 170.
+- Goal → kickoff reset after a 1.5 s celebration.
+- No offside, no throw-ins: the ball bounces off the walls (restitution 0.5).
