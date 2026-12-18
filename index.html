@@ -80,9 +80,9 @@
   <input id="nameInput" placeholder="Your name" maxlength="16">
   <button id="btnCreate">🌐 Create game (share a link)</button>
   <button id="btnPvp">👥 1 vs 1 (one keyboard)</button>
-  <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (kick) &nbsp;|&nbsp; <b>Red:</b> ← ↑ ↓ → + <b>Enter</b> (kick)</div>
+  <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (hold = stick, release = shoot) &nbsp;|&nbsp; <b>Red:</b> ← ↑ ↓ → + <b>Enter</b></div>
   <button id="btnBot">🤖 vs Bot</button>
-  <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (kick). Kick also dribbles the ball / shoots at the goal</div>
+  <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (hold = stick the ball, release = shoot)</div>
 </div>
 
 <div id="join" class="overlay hidden">
@@ -172,7 +172,7 @@ let nextId = 1;
 
 function makePlayer(id, name, team, local) {
   return {
-    id, name, team, color: TEAM_COLOR[team], local,
+    id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
     r: PR, mass: PM, kickPressed: false,
     lastIn: { ix: 0, iy: 0, kp: false, kh: false },
@@ -182,8 +182,8 @@ function makePlayer(id, name, team, local) {
 function resetKickoff() {
   const blues = players.filter(p => p.team === "blue");
   const reds = players.filter(p => p.team === "red");
-  blues.forEach((p, i) => { p.pos = {x: -130 - i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:1,y:0}; });
-  reds.forEach((p, i) => { p.pos = {x: 130 + i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:-1,y:0}; });
+  blues.forEach((p, i) => { p.pos = {x: -130 - i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:1,y:0}; p.carrying = false; });
+  reds.forEach((p, i) => { p.pos = {x: 130 + i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:-1,y:0}; p.carrying = false; });
   ball.pos = {x:0,y:0}; ball.vel = {x:0,y:0};
 }
 
@@ -625,17 +625,27 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
 
   const dx = ball.pos.x - pl.pos.x, dy = ball.pos.y - pl.pos.y;
   const dist = Math.hypot(dx, dy);
-  if (dist < KICK_REACH + 4) {
-    if (kickPressed) {
-      ball.vel.x = pl.facing.x * KICK_POWER + pl.vel.x * 0.4;
-      ball.vel.y = pl.facing.y * KICK_POWER + pl.vel.y * 0.4;
+
+  // haxball kick: press → the ball sticks to you; release → you shoot it
+  if (kickPressed && dist < KICK_REACH + 4 && !pl.carrying) {
+    pl.carrying = true;
+    beep(180, 0.06, 0.08);
+  }
+  if (pl.carrying) {
+    if (!kickHeld) {
+      // release = shot in the facing direction
+      ball.vel.x = pl.facing.x * KICK_POWER + pl.vel.x * 0.5;
+      ball.vel.y = pl.facing.y * KICK_POWER + pl.vel.y * 0.5;
+      pl.carrying = false;
       beep(180, 0.08, 0.1);
-      return true; // consumed
-    } else if (kickHeld) {
-      const tx = pl.pos.x + pl.facing.x * (PR + BR + 3);
-      const ty = pl.pos.y + pl.facing.y * (PR + BR + 3);
-      ball.vel.x = ball.vel.x * 0.5 + (tx - ball.pos.x) * 0.35 + pl.vel.x;
-      ball.vel.y = ball.vel.y * 0.5 + (ty - ball.pos.y) * 0.35 + pl.vel.y;
+    } else if (dist < KICK_REACH + 6) {
+      // stick the ball firmly in front of the player
+      const tx = pl.pos.x + pl.facing.x * (PR + BR + 2);
+      const ty = pl.pos.y + pl.facing.y * (PR + BR + 2);
+      ball.vel.x = (tx - ball.pos.x) * 0.5 + pl.vel.x;
+      ball.vel.y = (ty - ball.pos.y) * 0.5 + pl.vel.y;
+    } else {
+      pl.carrying = false;  // lost the ball while holding
     }
   }
   return false;
@@ -713,7 +723,7 @@ function step() {
     for (let j = i + 1; j < players.length; j++) {
       collideCircles(players[i], players[j], E_PLAYER_PLAYER);
     }
-    collideCircles(players[i], ball, E_PLAYER_BALL);
+    if (!players[i].carrying) collideCircles(players[i], ball, E_PLAYER_BALL);
   }
   wallCollide(ball, E_WALL_BALL);
 
@@ -864,14 +874,14 @@ function draw() {
     ctx.fillText("Esc — menu", 12, sh - 12);
     let hint;
     if (isTouch) {
-      hint = "📱 Swipe the left half to move — tap the right half to kick";
-    } else if (mode === "bot") hint = "🔴 Red — bot   |   🔵 Blue: WASD + Space (kick when the white ring shows)";
-    else if (mode === "pvp") hint = "🔵 WASD + Space   |   🔴 ←↑↓→ + Enter (kick when the white ring shows)";
+      hint = "📱 Swipe the left half to move — hold the right half to stick the ball, release to shoot";
+    } else if (mode === "bot") hint = "🔴 Red — bot   |   🔵 Blue: WASD + Space (hold = stick the ball, release = shoot)";
+    else if (mode === "pvp") hint = "🔵 WASD + Space   |   🔴 ←↑↓→ + Enter (hold = stick the ball, release = shoot)";
     else {
       const myTeam = (roster.find(p => p.id === myId) || {}).team || "blue";
       hint = myTeam === "blue"
-        ? "🔵 You are Blue: WASD + Space (kick when the white ring shows)"
-        : "🔴 You are Red: ←↑↓→ + Enter (kick when the white ring shows)";
+        ? "🔵 You are Blue: WASD + Space (hold = stick the ball, release = shoot)"
+        : "🔴 You are Red: ←↑↓→ + Enter (hold = stick the ball, release = shoot)";
     }
     ctx.textAlign = "center";
     ctx.fillText(hint, sw / 2, sh - 12);
