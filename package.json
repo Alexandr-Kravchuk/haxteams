@@ -18,7 +18,5 @@
     "url": "https://github.com/Alexandr-Kravchuk/haxteams/issues"
   },
   "homepage": "https://github.com/Alexandr-Kravchuk/haxteams#readme",
-  "dependencies": {
-    "ws": "^8.23.3"
-  }
+  "dependencies": {}
 }

@@ -82,6 +82,7 @@
   <div id="lobbyStatus"></div>
 </div>
 
+<script src="https://unpkg.com/peerjs@1/dist/peerjs.min.js"></script>
 <script>
 "use strict";
 // ============================================================
@@ -125,10 +126,21 @@ let players = [];           // {id, name, team, color, pos, vel, facing, kickPre
 const ball = { pos: {x:0,y:0}, vel: {x:0,y:0}, r: BR, mass: BM };
 let score = { left: 0, right: 0 };
 let goalTimer = 0, goalText = "";
+const remoteInputs = new Map(); // player id -> {d:[ix,iy], kp, kh}
 
-// --- networking ---
-let ws = null, myId = null, roster = [], isHost = false;
-const remoteInputs = new Map(); // id -> {d:[ix,iy], kp, kh}
+// --- networking: WebRTC peer-to-peer (first player = orchestrator/host).
+// Signalling goes through the free PeerJS cloud broker; the game itself is
+// host-authoritative — like haxball, the host runs physics and broadcasts state.
+const ICE = { iceServers: [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "turn:openrelay.metered.ca:80", username: "openrelay", credential: "openrelay" },
+  { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelay", credential: "openrelay" },
+] };
+let peer = null, myId = null, roster = [], isHost = false;
+let hostConn = null;    // client side: the connection to the host
+let roomMeta = [];      // host side: [{id, name, team, conn}] (host = id 0, conn null)
+let nextId = 1;
 
 function makePlayer(id, name, team, local) {
   return {
@@ -199,7 +211,12 @@ function myName() {
 }document.getElementById("nameInput").value = localStorage.getItem("haxteams-name") || "";
 document.getElementById("nameInput").addEventListener("change", e => {
   localStorage.setItem("haxteams-name", e.target.value.trim());
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "name", name: myName() }));
+  if (isHost && roomMeta.length) {
+    roomMeta[0].name = myName();
+    broadcastRoster();
+  } else if (hostConn && hostConn.open) {
+    hostConn.send({ t: "name", name: myName() });
+  }
 });
 document.getElementById("joinName").addEventListener("change", e => {
   localStorage.setItem("haxteams-name", e.target.value.trim());
@@ -231,53 +248,134 @@ function startLocal(m) {
 }
 function initAudio() { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); }
 
-// --- online: create / join ---
+// --- online: create / join (peer-to-peer) ---
 document.getElementById("btnCreate").onclick = () => createGame();
-document.getElementById("btnSwitch").onclick = () => ws && ws.send(JSON.stringify({ t: "switch" }));
+document.getElementById("btnSwitch").onclick = () => {
+  if (isHost) {
+    const me = roomMeta.find(p => p.id === myId);
+    if (!me) return;
+    const other = me.team === "blue" ? "red" : "blue";
+    if (roomMeta.filter(p => p.team === other).length < 4) { me.team = other; broadcastRoster(); }
+  } else if (hostConn && hostConn.open) {
+    hostConn.send({ t: "switch" });
+  }
+};
 document.getElementById("btnStart").onclick = () => { if (isHost) hostStart(); };
 
 function createGame() {
-  const id = genRoomId();
-  location.hash = "room=" + id;
-  connect(id);
+  mode = "online";
+  isHost = true;
+  const code = genRoomId();
+  location.hash = "room=" + code;
+  show("lobby");
+  setLobbyLink(code);
+  setStatus("Creating room…");
+  peer = new Peer("hax" + code, { config: ICE });
+  peer.on("open", () => {
+    roomMeta = [{ id: 0, name: myName(), team: "blue", conn: null }];
+    myId = 0;
+    roster = roomMeta.map(pub);
+    renderLobby();
+    setStartButton();
+    setStatus("");
+  });
+  peer.on("error", e => {
+    if (e.type === "unavailable-id") setStatus("⚠ Room code taken — press Create again.");
+    else if (e.type === "network" || e.type === "server-error" || e.type === "ssl-unavailable")
+      setStatus("⚠ Can't reach the broker (PeerJS cloud). Try again.");
+    else setStatus("⚠ " + e.type);
+  });
+  peer.on("disconnected", () => peer.reconnect());
+  peer.on("connection", conn => {
+    conn.on("data", m => hostOnData(conn, m));
+    conn.on("close", () => {
+      roomMeta = roomMeta.filter(p => p.conn !== conn);
+      broadcastRoster();
+    });
+  });
 }
+function pub(p) { return { id: p.id, name: p.name, team: p.team, host: p.id === 0 }; }
+function broadcastRoster() {
+  roster = roomMeta.map(pub);
+  renderLobby();
+  const msg = { t: "roster", players: roster };
+  for (const p of roomMeta) if (p.conn && p.conn.open) p.conn.send(msg);
+}
+function setStartButton() {
+  const b = document.getElementById("btnStart");
+  b.textContent = isHost ? "▶️ Start match" : "⏳ Waiting for host…";
+  b.style.opacity = isHost ? "1" : "0.6";
+}
+
 function genRoomId() {
   const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let s = "";
   for (let i = 0; i < 5; i++) s += abc[Math.floor(Math.random() * abc.length)];
   return s;
 }
+function setLobbyLink(code) {
+  document.getElementById("lobbyLink").textContent =
+    location.origin + location.pathname + "#room=" + code;
+}
+
+function hostOnData(conn, m) {
+  const entry = roomMeta.find(p => p.conn === conn);
+  if (m.t === "join" && !entry) {
+    if (roomMeta.length >= 8) { conn.send({ t: "full" }); return; }
+    const counts = { blue: 0, red: 0 };
+    roomMeta.forEach(p => counts[p.team]++);
+    const team = counts.blue <= counts.red ? "blue" : "red";
+    const me = { id: nextId++, name: String(m.name || "Player").slice(0, 16), team, conn };
+    roomMeta.push(me);
+    conn.send({ t: "joined", id: me.id, team });
+    broadcastRoster();
+  } else if (m.t === "in" && entry) {
+    remoteInputs.set(entry.id, m);
+  } else if (m.t === "name" && entry) {
+    entry.name = String(m.name || "Player").slice(0, 16);
+    broadcastRoster();
+  } else if (m.t === "switch" && entry) {
+    const other = entry.team === "blue" ? "red" : "blue";
+    if (roomMeta.filter(p => p.team === other).length < 4) {
+      entry.team = other;
+      broadcastRoster();
+    }
+  }
+}
 
 function connect(roomId, name) {
   mode = "online";
+  isHost = false;
   show("lobby");
-  document.getElementById("lobbyLink").textContent =
-    location.origin + location.pathname + "#room=" + roomId;
+  setLobbyLink(roomId);
   setStatus("Connecting…");
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(proto + "://" + location.host);
-  ws.onopen = () => ws.send(JSON.stringify({ t: "join", room: roomId, name: name || myName() }));
-  ws.onerror = () => setStatus("⚠ Can't reach the server. Open the game via its server URL (not GitHub Pages).");
-  ws.onclose = () => { if (state === "lobby") setStatus("⚠ Connection closed."); };
-  ws.onmessage = ev => onNet(JSON.parse(ev.data));
+  peer = new Peer({ config: ICE });
+  peer.on("open", () => {
+    hostConn = peer.connect("hax" + roomId, { reliable: true });
+    hostConn.on("open", () => hostConn.send({ t: "join", name: name || myName() }));
+    hostConn.on("data", onNet);
+    hostConn.on("close", () => { if (state === "lobby") setStatus("⚠ Host left the game."); });
+  });
+  peer.on("error", e => {
+    if (e.type === "peer-unavailable") setStatus("⚠ Room not found — check the link.");
+    else if (e.type === "network" || e.type === "server-error" || e.type === "ssl-unavailable")
+      setStatus("⚠ Can't reach the broker (PeerJS cloud). Try again.");
+    else setStatus("⚠ " + e.type);
+  });
+  peer.on("disconnected", () => peer.reconnect());
 }
 
 function onNet(m) {
   if (m.t === "joined") {
     myId = m.id;
-    isHost = (m.id === 0);
-    document.getElementById("btnStart").textContent = isHost ? "▶️ Start match" : "⏳ Waiting for host…";
-    document.getElementById("btnStart").style.opacity = isHost ? "1" : "0.6";
+    setStartButton();
     setStatus("");
   } else if (m.t === "full") {
     setStatus("Room is full (8 players).");
   } else if (m.t === "roster") {
     roster = m.players;
     renderLobby();
-    // keep the client's player list in sync (positions arrive with state)
-    if (state === "play" && !isHost) syncRosterPlayers();
-  } else if (m.t === "in") {
-    remoteInputs.set(m.from, m);
+    if (state === "play") syncRosterPlayers();
   } else if (m.t === "st") {
     applyState(m);
   }
@@ -307,8 +405,7 @@ function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": 
 function setStatus(s) { document.getElementById("lobbyStatus").textContent = s; }
 
 function hostStart() {
-  // build the player list from the roster (host is authoritative)
-  players = roster.map(r => makePlayer(r.id, r.name, r.team, r.id === myId));
+  players = roomMeta.map(r => makePlayer(r.id, r.name, r.team, r.id === myId));
   score = { left: 0, right: 0 };
   resetKickoff();
   show(null);
@@ -335,16 +432,16 @@ function applyState(m) {
   }
 }
 
-// send my input to the server (on change + periodic keepalive)
+// send my input to the host (on change + periodic keepalive)
 let lastSent = "";
 function sendInput(pl) {
-  if (!ws || ws.readyState !== 1) return;
+  if (!hostConn || !hostConn.open) return;
   const [ix, iy, kp, kh] = localInput(pl);
   const sig = ix + "," + iy + "," + (kp ? 1 : 0) + "," + (kh ? 1 : 0);
   const now = performance.now();
   if (sig !== lastSent || now - (sendInput.t || 0) > 150) {
     lastSent = sig; sendInput.t = now;
-    ws.send(JSON.stringify({ t: "in", d: [ix, iy], kp: !!kp, kh: !!kh }));
+    hostConn.send({ t: "in", d: [ix, iy], kp: !!kp, kh: !!kh });
   }
 }
 
@@ -723,9 +820,10 @@ function frame(t) {
       if (me) sendInput(me);
     }
     step();
-    // host broadcasts state
+    // host broadcasts state to all players
     if (isHost && (state === "play" || state === "goal")) {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify(packState()));
+      const msg = packState();
+      for (const p of roomMeta) if (p.conn && p.conn.open) p.conn.send(msg);
     }
     acc -= FIXED_DT;
   }

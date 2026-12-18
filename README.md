@@ -23,23 +23,24 @@ Holding it dribbles the ball in front of you. **Esc** — back to menu.
 
 ## Architecture
 
-- `server.js` — static files + WebSocket rooms (`ws`). Host-authoritative:
-  the first player in a room (👑 host) runs the physics at 60 Hz and broadcasts
-  state; everyone else sends inputs and renders the host's state — the same
-  model haxball uses.
+**Peer-to-peer, no server of our own.** The first player who creates a game
+becomes the orchestrator (👑 host) and runs the physics at 60 Hz, exactly
+like haxball. Players connect to the host over **WebRTC** (signalling via the
+free PeerJS cloud broker, STUN/TURN included), send inputs, and receive the
+host's state. Everyone else renders it.
+
 - `index.html` — the whole game: canvas renderer, physics (heavy players,
   light ball, elastic circle collisions, stadium walls with corner arcs,
-  kick impulse + carry-dribble), menu/lobby UI.
-- Room = the URL hash: `https://host/#room=ABCDE`. No accounts, no database.
-
-## Hosting
-
-Any Node host works (Fly.io, Railway, a VPS, or even a Mac on the LAN).
-The GitHub Pages copy stays available for the offline modes — online rooms
-need the Node server (WebSockets).
+  kick impulse + carry-dribble), menu/lobby UI, PeerJS networking.
+- `server.js` — optional: serves the same files locally (`npm start`) when
+  you want to play on a LAN without GitHub Pages.
+- Room = the URL hash: `…/#room=ABCDE`. No accounts, no database, no hosting
+  cost — the GitHub Pages build is fully playable online.
 
 ## Known limits (by design, for now)
 
-- If the host leaves, the room dies (next joiner becomes host only on reload).
+- If the host leaves, the room dies (someone must create a new game).
+- The PeerJS cloud broker does signalling only; if it's down, rooms can't be
+  created/joined until it recovers.
 - No reconnection after a refresh — you rejoin as a new player.
 - Spectators: none (join = play).
