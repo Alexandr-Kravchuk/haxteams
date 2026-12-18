@@ -45,10 +45,32 @@
   .team li .host { color: #ffd76f; font-size: 11px; }
   .team li .you { color: #6fcf5f; font-size: 11px; }
   #lobbyStatus { color: #9fb3c8; font-size: 14px; min-height: 18px; }
+  /* touch controls */
+  #touch { position: fixed; inset: 0; pointer-events: none; z-index: 5; display: none; }
+  #stick {
+    position: absolute; left: 26px; bottom: 34px; width: 124px; height: 124px;
+    border-radius: 50%; background: rgba(255,255,255,0.08);
+    border: 2px solid rgba(255,255,255,0.25); pointer-events: auto; touch-action: none;
+  }
+  #nub {
+    position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px;
+    border-radius: 50%; background: rgba(255,255,255,0.35);
+  }
+  #kickBtn {
+    position: absolute; right: 26px; bottom: 38px; width: 100px; height: 100px;
+    border-radius: 50%; border: 2px solid rgba(255,255,255,0.3);
+    background: rgba(46,139,87,0.55); color: #fff; font-size: 16px; font-weight: 700;
+    pointer-events: auto; touch-action: none;
+  }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+
+<div id="touch">
+  <div id="stick"><div id="nub"></div></div>
+  <button id="kickBtn">KICK</button>
+</div>
 
 <div id="menu" class="overlay">
   <h1>Hax<span>Teams</span> ⚽</h1>
@@ -165,6 +187,54 @@ function resetKickoff() {
 
 // --- input ---
 const keys = {};
+const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+let touchVec = null;      // analog movement from the virtual joystick
+let touchKickHeld = false;
+
+const stickEl = document.getElementById("stick");
+const nubEl = document.getElementById("nub");
+const kickEl = document.getElementById("kickBtn");
+let stickCenter = null, stickTouchId = null;
+
+function moveNub(t) {
+  const dx = t.clientX - stickCenter.x, dy = t.clientY - stickCenter.y;
+  const max = 46;
+  const d = Math.hypot(dx, dy);
+  const cl = Math.min(d, max);
+  const nx = d > 0.001 ? dx / d : 0, ny = d > 0.001 ? dy / d : 0;
+  nubEl.style.transform = `translate(${nx * cl}px, ${ny * cl}px)`;
+  touchVec = { x: nx * Math.min(1, cl / max * 1.4), y: ny * Math.min(1, cl / max * 1.4) };
+}
+function resetStick() {
+  touchVec = null; stickTouchId = null;
+  nubEl.style.transform = "translate(0px, 0px)";
+}
+stickEl.addEventListener("touchstart", e => {
+  e.preventDefault();
+  const t = e.changedTouches[0];
+  stickTouchId = t.identifier;
+  const r = stickEl.getBoundingClientRect();
+  stickCenter = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  moveNub(t);
+});
+stickEl.addEventListener("touchmove", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) if (t.identifier === stickTouchId) moveNub(t);
+});
+stickEl.addEventListener("touchend", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) if (t.identifier === stickTouchId) resetStick();
+});
+stickEl.addEventListener("touchcancel", e => { e.preventDefault(); resetStick(); });
+
+kickEl.addEventListener("touchstart", e => {
+  e.preventDefault();
+  touchKickHeld = true;
+  const pl = players.find(p => p.local);
+  if (pl) pl.kickPressed = true;
+});
+kickEl.addEventListener("touchend", e => { e.preventDefault(); touchKickHeld = false; });
+kickEl.addEventListener("touchcancel", e => { e.preventDefault(); touchKickHeld = false; });
 addEventListener("keydown", e => {
   if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
   const k = e.key.toLowerCase();
@@ -358,7 +428,7 @@ function connect(roomId, name) {
   peer = new Peer({ config: ICE });
   peer.on("open", () => {
     hostConn = peer.connect("hax" + roomId, { reliable: true });
-    hostConn.on("open", () => hostConn.send({ t: "join", name: name || myName() }));
+    hostConn.on("open", () => { setStatus(""); hostConn.send({ t: "join", name: name || myName() }); });
     hostConn.on("data", onNet);
     hostConn.on("close", () => { if (state === "lobby") setStatus("⚠ Host left the game."); });
   });
@@ -444,6 +514,8 @@ function applyState(m) {
     if (m.g && !goalText) { beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140); }
     goalText = m.g;
     state = m.g ? "goal" : "play";
+    // leave the lobby overlay as soon as the match is running
+    if (!document.getElementById("lobby").classList.contains("hidden")) show(null);
   }
 }
 
@@ -557,13 +629,22 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
 }
 
 function localInput(pl) {
-  const k = pl.team === "blue"
-    ? [["w",0,-1],["s",0,1],["a",-1,0],["d",1,0]]
-    : [["arrowup",0,-1],["arrowdown",0,1],["arrowleft",-1,0],["arrowright",1,0]];
   let ix = 0, iy = 0;
-  for (const [key, dx, dy] of k) if (keys[key]) { ix += dx; iy += dy; }
+  if (pl.local && touchVec) {
+    ix = touchVec.x; iy = touchVec.y;
+  } else {
+    const WASD = [["w",0,-1],["s",0,1],["a",-1,0],["d",1,0]];
+    const ARROWS = [["arrowup",0,-1],["arrowdown",0,1],["arrowleft",-1,0],["arrowright",1,0]];
+    // one-keyboard 1v1 keeps the schemes separate; in online/bot modes a local
+    // player answers to BOTH schemes, so arrows never feel dead
+    const k = (pl.local && mode !== "pvp") ? [...WASD, ...ARROWS]
+                                           : (pl.team === "blue" ? WASD : ARROWS);
+    for (const [key, dx, dy] of k) if (keys[key]) { ix += dx; iy += dy; }
+  }
   let kp = pl.kickPressed; pl.kickPressed = false;
-  const kh = pl.team === "blue" ? !!keys[" "] : !!keys["enter"];
+  const kh = touchKickHeld
+    || (pl.local && mode !== "pvp" && (keys[" "] || keys["enter"]))
+    || (pl.team === "blue" ? !!keys[" "] : !!keys["enter"]);
   return [ix, iy, kp, kh];
 }
 
@@ -780,6 +861,11 @@ function draw() {
     ctx.textAlign = "center";
     ctx.fillText(hint, sw / 2, sh - 12);
   }
+
+  // touch controls: visible only on touch devices while a local player is playing
+  document.getElementById("touch").style.display =
+    (isTouch && (state === "play" || state === "goal") && players.some(p => p.local))
+      ? "block" : "none";
 }
 
 function roundRect(x, y, w, h, r) {
