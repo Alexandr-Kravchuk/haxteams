@@ -125,18 +125,18 @@ const FW = 840, FH = 460;
 const CORNER_R = 85;
 const GOAL_HALF = 70;
 const GOAL_DEPTH = 42;
-const PR = 15, BR = 11;
-const PM = 75, BM = 1;
+const PR = 15, BR = 10;   // player / ball radius (haxball values)
+const PM = 2, BM = 1;     // masses (haxball invMass: player 0.5, ball 1)
 
-// --- physics constants ---
-const PLAYER_ACCEL = 0.075;
-const PLAYER_FRICTION = 0.965;
-const PLAYER_MAX_SPEED = 1.6;
-const BALL_FRICTION = 0.991;
-const BALL_MAX_SPEED = 13;
-const E_WALL_BALL = 0.65, E_WALL_PLAYER = 0.2;
-const E_BALL_BALL = 0.85, E_PLAYER_BALL = 0.5, E_PLAYER_PLAYER = 0.35;
-const KICK_POWER = 5.2;
+// --- physics constants (extracted from haxball.com game-min.js) ---
+const PLAYER_ACCEL = 0.1;         // acceleration = 0.1
+const PLAYER_FRICTION = 0.96;     // damping = 0.96 → terminal speed ≈ 2.4, no clamp
+const PLAYER_MAX_SPEED = 3.0;     // sanity clamp only; haxball itself has none
+const BALL_FRICTION = 0.99;       // ball damping = 0.99
+const BALL_MAX_SPEED = 16;
+const E_WALL_BALL = 0.6, E_WALL_PLAYER = 0.35;
+const E_BALL_BALL = 0.5, E_PLAYER_BALL = 0.5, E_PLAYER_PLAYER = 0.5;  // bCoef = 0.5
+const KICK_POWER = 5;             // kickStrength = 5
 const KICK_REACH = PR + BR + 8;
 const FIXED_DT = 1000 / 60;
 
