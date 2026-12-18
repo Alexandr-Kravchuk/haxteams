@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HaxTeams — футбол на созвоні</title>
+<title>HaxTeams — football on a call</title>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; background: #1a2733; overflow: hidden;
                font-family: "Segoe UI", system-ui, sans-serif; }
@@ -30,11 +30,11 @@
 <canvas id="c"></canvas>
 <div id="menu">
   <h1>Hax<span>Teams</span> ⚽</h1>
-  <div class="sub">Обери режим — і грайте на созвоні</div>
-  <button id="btnPvp">👥 1 vs 1 (одна клавіатура)</button>
-  <div class="keys"><b>Синій:</b> W A S D + <b>Space</b> (удар) &nbsp;|&nbsp; <b>Червоний:</b> ← ↑ ↓ → + <b>Enter</b> (удар)</div>
-  <button id="btnBot">🤖 Проти бота</button>
-  <div class="keys"><b>Синій:</b> W A S D + <b>Space</b> (удар). Удар = вести м'яч / пиляти по воротах</div>
+  <div class="sub">Pick a mode — and play on a call</div>
+  <button id="btnPvp">👥 1 vs 1 (one keyboard)</button>
+  <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (kick) &nbsp;|&nbsp; <b>Red:</b> ← ↑ ↓ → + <b>Enter</b> (kick)</div>
+  <button id="btnBot">🤖 vs Bot</button>
+  <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (kick). Kick also dribbles the ball / shoots at the goal</div>
 </div>
 <script>
 "use strict";
@@ -304,10 +304,10 @@ function step() {
 
   // goals
   if (ball.pos.x < -FW / 2 - BR * 0.4 && Math.abs(ball.pos.y) < GOAL_HALF + BR * 0.6) {
-    score.right++; goalText = "ГОЛ ЧЕРВОНИМ! 🔴";
+    score.right++; goalText = "RED SCORES! 🔴";
     state = "goal"; goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
   } else if (ball.pos.x > FW / 2 + BR * 0.4 && Math.abs(ball.pos.y) < GOAL_HALF + BR * 0.6) {
-    score.left++; goalText = "ГОЛ СИНІМ! 🔵";
+    score.left++; goalText = "BLUE SCORES! 🔵";
     state = "goal"; goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
   }
 }
@@ -442,10 +442,10 @@ function draw() {
     ctx.fillStyle = "rgba(255,255,255,0.35)";
     ctx.font = "13px 'Segoe UI', sans-serif";
     ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
-    ctx.fillText("Esc — меню", 12, sh - 12);
+    ctx.fillText("Esc — menu", 12, sh - 12);
     const hint = mode === "bot"
-      ? "🔴 Червоний — бот   |   🔵 Синій: WASD + Space (удар, коли білий кілець)"
-      : "🔵 WASD + Space   |   🔴 ←↑↓→ + Enter (удар, коли білий кілець)";
+      ? "🔴 Red — bot   |   🔵 Blue: WASD + Space (kick when the white ring shows)"
+      : "🔵 WASD + Space   |   🔴 ←↑↓→ + Enter (kick when the white ring shows)";
     ctx.textAlign = "center";
     ctx.fillText(hint, sw / 2, sh - 12);
   }
