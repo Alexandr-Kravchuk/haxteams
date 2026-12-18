@@ -134,14 +134,15 @@ const PLAYER_FRICTION = 0.96;     // damping = 0.96 → terminal speed ≈ 2.4, 
 const PLAYER_MAX_SPEED = 3.0;     // sanity clamp only; haxball itself has none
 const BALL_FRICTION = 0.99;       // ball damping = 0.99
 const BALL_MAX_SPEED = 16;
-const E_WALL_BALL = 0.6, E_WALL_PLAYER = 0.35;
-const E_BALL_BALL = 0.5, E_PLAYER_BALL = 0.5, E_PLAYER_PLAYER = 0.5;  // bCoef = 0.5
+const E_WALL_BALL = 0.5, E_WALL_PLAYER = 0.2;   // wall bCoef = 0 in haxball → walls barely bounce
+// haxball solver: restitution = bCoefA * bCoefB (0.5 * 0.5 = 0.25 for every pair)
+const E_BALL_BALL = 0.25, E_PLAYER_BALL = 0.25, E_PLAYER_PLAYER = 0.25;
 const KICK_POWER = 5;             // kickStrength = 5
 const KICK_REACH = PR + BR + 8;
 const FIXED_DT = 1000 / 60;
 
-const TEAM_COLOR = { blue: "#3d7fd9", red: "#d9534a" };
-const TEAM_STROKE = { blue: "#1e4a80", red: "#8a2e28" };
+const TEAM_COLOR = { blue: "#098bc3", red: "#e56e56" };   // haxball team colors (from bundle)
+const TEAM_STROKE = { blue: "#05587a", red: "#9c3f30" };
 
 // --- state ---
 let mode = null;            // 'pvp' | 'bot' | 'online'
