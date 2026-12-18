@@ -134,9 +134,13 @@ const remoteInputs = new Map(); // player id -> {d:[ix,iy], kp, kh}
 const ICE = { iceServers: [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:stun2.l.google.com:19302" },
+  { urls: "stun:openrelay.metered.ca:80" },
   { urls: "turn:openrelay.metered.ca:80", username: "openrelay", credential: "openrelay" },
   { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelay", credential: "openrelay" },
+  { urls: "turn:openrelay.metered.ca:443", username: "openrelay", credential: "openrelay" },
 ] };
+const CONNECT_TIMEOUT_MS = 10000;
 let peer = null, myId = null, roster = [], isHost = false;
 let hostConn = null;    // client side: the connection to the host
 let roomMeta = [];      // host side: [{id, name, team, conn}] (host = id 0, conn null)
@@ -263,6 +267,7 @@ document.getElementById("btnSwitch").onclick = () => {
 document.getElementById("btnStart").onclick = () => { if (isHost) hostStart(); };
 
 function createGame() {
+  if (peer) peer.destroy();
   mode = "online";
   isHost = true;
   const code = genRoomId();
@@ -279,20 +284,20 @@ function createGame() {
     setStartButton();
     setStatus("");
   });
-  peer.on("error", e => {
-    if (e.type === "unavailable-id") setStatus("⚠ Room code taken — press Create again.");
-    else if (e.type === "network" || e.type === "server-error" || e.type === "ssl-unavailable")
-      setStatus("⚠ Can't reach the broker (PeerJS cloud). Try again.");
-    else setStatus("⚠ " + e.type);
-  });
+  peer.on("error", e => peerError(e));
   peer.on("disconnected", () => peer.reconnect());
   peer.on("connection", conn => {
     conn.on("data", m => hostOnData(conn, m));
+    conn.on("error", e => setStatus("⚠ Connection error: " + e.type));
     conn.on("close", () => {
       roomMeta = roomMeta.filter(p => p.conn !== conn);
       broadcastRoster();
     });
   });
+  // if the broker never answers, say so instead of spinning forever
+  setTimeout(() => {
+    if (!roomMeta.length) setStatus("⚠ Still connecting… the broker (0.peerjs.com) may be blocked by your network/VPN. Try again.");
+  }, CONNECT_TIMEOUT_MS);
 }
 function pub(p) { return { id: p.id, name: p.name, team: p.team, host: p.id === 0 }; }
 function broadcastRoster() {
@@ -344,6 +349,7 @@ function hostOnData(conn, m) {
 }
 
 function connect(roomId, name) {
+  if (peer) peer.destroy();
   mode = "online";
   isHost = false;
   show("lobby");
@@ -356,13 +362,22 @@ function connect(roomId, name) {
     hostConn.on("data", onNet);
     hostConn.on("close", () => { if (state === "lobby") setStatus("⚠ Host left the game."); });
   });
-  peer.on("error", e => {
-    if (e.type === "peer-unavailable") setStatus("⚠ Room not found — check the link.");
-    else if (e.type === "network" || e.type === "server-error" || e.type === "ssl-unavailable")
-      setStatus("⚠ Can't reach the broker (PeerJS cloud). Try again.");
-    else setStatus("⚠ " + e.type);
-  });
+  peer.on("error", e => peerError(e));
   peer.on("disconnected", () => peer.reconnect());
+  // if we never reach the host, say so instead of spinning forever
+  setTimeout(() => {
+    if (!hostConn || !hostConn.open)
+      setStatus("⚠ Still connecting… your network may block the broker or WebRTC. Check your VPN/firewall and press Join again.");
+  }, CONNECT_TIMEOUT_MS);
+}
+
+function peerError(e) {
+  if (e.type === "unavailable-id") setStatus("⚠ Room code taken — press Create again.");
+  else if (e.type === "peer-unavailable") setStatus("⚠ Room not found — check the link (or the host hasn't started yet).");
+  else if (e.type === "network" || e.type === "server-error" || e.type === "ssl-unavailable" || e.type === "socket-error" || e.type === "socket-closed")
+    setStatus("⚠ Can't reach the broker (0.peerjs.com). Check your network/VPN and try again.");
+  else if (e.type === "browser-incompatible") setStatus("⚠ This browser doesn't support WebRTC.");
+  else setStatus("⚠ " + e.type + (e.message ? ": " + e.message : ""));
 }
 
 function onNet(m) {
