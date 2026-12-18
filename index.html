@@ -45,12 +45,12 @@
   .team li .host { color: #ffd76f; font-size: 11px; }
   .team li .you { color: #6fcf5f; font-size: 11px; }
   #lobbyStatus { color: #9fb3c8; font-size: 14px; min-height: 18px; }
-  /* touch controls */
-  #touch { position: fixed; inset: 0; pointer-events: none; z-index: 5; display: none; }
+  /* touch controls: floating joystick (left half) + kick zone (right half) */
+  #touch { position: fixed; inset: 0; pointer-events: auto; z-index: 5; display: none; touch-action: none; }
   #stick {
-    position: absolute; left: 26px; bottom: 34px; width: 124px; height: 124px;
+    position: absolute; width: 124px; height: 124px;
     border-radius: 50%; background: rgba(255,255,255,0.08);
-    border: 2px solid rgba(255,255,255,0.25); pointer-events: auto; touch-action: none;
+    border: 2px solid rgba(255,255,255,0.25); visibility: hidden;
   }
   #nub {
     position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px;
@@ -60,8 +60,10 @@
     position: absolute; right: 26px; bottom: 38px; width: 100px; height: 100px;
     border-radius: 50%; border: 2px solid rgba(255,255,255,0.3);
     background: rgba(46,139,87,0.55); color: #fff; font-size: 16px; font-weight: 700;
-    pointer-events: auto; touch-action: none;
+    display: flex; align-items: center; justify-content: center;
+    transition: transform .08s;
   }
+  #kickBtn.pressed { transform: scale(0.92); background: rgba(46,139,87,0.85); }
 </style>
 </head>
 <body>
@@ -194,10 +196,51 @@ let touchKickHeld = false;
 const stickEl = document.getElementById("stick");
 const nubEl = document.getElementById("nub");
 const kickEl = document.getElementById("kickBtn");
-let stickCenter = null, stickTouchId = null;
+const touchEl = document.getElementById("touch");
+let stickOrigin = null, stickTouchId = null, kickTouchId = null;
+
+touchEl.addEventListener("touchstart", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.clientX < innerWidth * 0.6 && stickTouchId === null) {
+      // left half: floating joystick appears where the finger lands
+      stickTouchId = t.identifier;
+      stickOrigin = { x: t.clientX, y: t.clientY };
+      stickEl.style.left = (t.clientX - 62) + "px";
+      stickEl.style.top = (t.clientY - 62) + "px";
+      stickEl.style.visibility = "visible";
+      moveNub(t);
+    } else if (kickTouchId === null) {
+      // right half: tap = kick, hold = carry the ball
+      kickTouchId = t.identifier;
+      touchKickHeld = true;
+      kickEl.classList.add("pressed");
+      const pl = players.find(p => p.local);
+      if (pl) pl.kickPressed = true;
+    }
+  }
+});
+touchEl.addEventListener("touchmove", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) if (t.identifier === stickTouchId) moveNub(t);
+});
+function endTouch(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier === stickTouchId) {
+      stickTouchId = null; stickOrigin = null; touchVec = null;
+      nubEl.style.transform = "translate(0px, 0px)";
+      stickEl.style.visibility = "hidden";
+    } else if (t.identifier === kickTouchId) {
+      kickTouchId = null; touchKickHeld = false;
+      kickEl.classList.remove("pressed");
+    }
+  }
+}
+touchEl.addEventListener("touchend", endTouch);
+touchEl.addEventListener("touchcancel", endTouch);
 
 function moveNub(t) {
-  const dx = t.clientX - stickCenter.x, dy = t.clientY - stickCenter.y;
+  const dx = t.clientX - stickOrigin.x, dy = t.clientY - stickOrigin.y;
   const max = 46;
   const d = Math.hypot(dx, dy);
   const cl = Math.min(d, max);
@@ -205,36 +248,6 @@ function moveNub(t) {
   nubEl.style.transform = `translate(${nx * cl}px, ${ny * cl}px)`;
   touchVec = { x: nx * Math.min(1, cl / max * 1.4), y: ny * Math.min(1, cl / max * 1.4) };
 }
-function resetStick() {
-  touchVec = null; stickTouchId = null;
-  nubEl.style.transform = "translate(0px, 0px)";
-}
-stickEl.addEventListener("touchstart", e => {
-  e.preventDefault();
-  const t = e.changedTouches[0];
-  stickTouchId = t.identifier;
-  const r = stickEl.getBoundingClientRect();
-  stickCenter = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  moveNub(t);
-});
-stickEl.addEventListener("touchmove", e => {
-  e.preventDefault();
-  for (const t of e.changedTouches) if (t.identifier === stickTouchId) moveNub(t);
-});
-stickEl.addEventListener("touchend", e => {
-  e.preventDefault();
-  for (const t of e.changedTouches) if (t.identifier === stickTouchId) resetStick();
-});
-stickEl.addEventListener("touchcancel", e => { e.preventDefault(); resetStick(); });
-
-kickEl.addEventListener("touchstart", e => {
-  e.preventDefault();
-  touchKickHeld = true;
-  const pl = players.find(p => p.local);
-  if (pl) pl.kickPressed = true;
-});
-kickEl.addEventListener("touchend", e => { e.preventDefault(); touchKickHeld = false; });
-kickEl.addEventListener("touchcancel", e => { e.preventDefault(); touchKickHeld = false; });
 addEventListener("keydown", e => {
   if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
   const k = e.key.toLowerCase();
@@ -850,7 +863,9 @@ function draw() {
     ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
     ctx.fillText("Esc — menu", 12, sh - 12);
     let hint;
-    if (mode === "bot") hint = "🔴 Red — bot   |   🔵 Blue: WASD + Space (kick when the white ring shows)";
+    if (isTouch) {
+      hint = "📱 Swipe the left half to move — tap the right half to kick";
+    } else if (mode === "bot") hint = "🔴 Red — bot   |   🔵 Blue: WASD + Space (kick when the white ring shows)";
     else if (mode === "pvp") hint = "🔵 WASD + Space   |   🔴 ←↑↓→ + Enter (kick when the white ring shows)";
     else {
       const myTeam = (roster.find(p => p.id === myId) || {}).team || "blue";
