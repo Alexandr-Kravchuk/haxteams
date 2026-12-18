@@ -1,39 +1,45 @@
 # HaxTeams ⚽
 
-Футбольна гра у стилі [Haxball](https://www.haxball.com) — один самодостатній
-`index.html`, жодних залежностей. Роба для таба в **MS Teams**, щоб грати на созвоні.
+Haxball-like top-down football for **MS Teams** — create a room, share the link,
+play in teams on a call. One Node server, one HTML client, zero frameworks.
 
-## Як грати
-
-Відкрити `index.html` у браузері або додати як таб у Teams.
-
-| Режим | Керування |
-|---|---|
-| 👥 1 vs 1 (одна клавіатура) | Синій: **WASD** + **Space** — удар/вести м'яч. Червоний: **←↑↓→** + **Enter** |
-| 🤖 Проти бота | Синій: **WASD** + **Space** |
-
-**Esc** — повернутись у меню.
-
-## Механіка (реверс-інжиніринг haxball)
-
-- Гравці — кола масою 75, м'яч — коло масою 1: легенький м'яч відскакує від важкого гравця.
-- Пружні зіткнення кіл з impulse-based розділенням (коефіцієнти відновлення: гравець↔м'яч 0.5, м'яч↔стена 0.65).
-- Стадіонна форма поля: прямі стіни + дугові арки кутів, ворітні роз'єми з заглибленням.
-- Удар: імпульс `KICK_POWER` у напрямку дивлення + внесок швидкості гравця; утримання кнопки — «вести» м'яч перед собою (як carry у haxball).
-- Fixed timestep 60 Гц, окремий від рендеру.
-
-## Таб у Teams
-
-Таби вимагають HTTPS, тож локальний файл напряму не підходить. Варіанти:
+## Run
 
 ```bash
-# 1. GitHub Pages / будь-який статик-хостінг → додати як таб "Website"
-# 2. Локально для тесту:
-npx serve .
+npm install
+npm start          # http://localhost:8788
 ```
 
-## Ідеї надалі
+## Modes
 
-- онлайн-мультиплеєр через WebSocket-релей (кожен гравець зі свого екрану),
-- сенсорові controls для мобільних,
-- таймер матчу, тайм-аути.
+| Mode | Controls |
+|---|---|
+| 🌐 **Create game** | Host creates a room → share the `#room=XXXX` link → joiners pick a team (auto-assigned to the smaller one, 4v4 max) → host starts the match |
+| 👥 1 vs 1 | One keyboard: Blue = WASD + Space, Red = arrows + Enter |
+| 🤖 vs Bot | Blue = WASD + Space, red bot plays against you |
+
+**Kick** = tap the kick key when the white ring appears around your player.
+Holding it dribbles the ball in front of you. **Esc** — back to menu.
+
+## Architecture
+
+- `server.js` — static files + WebSocket rooms (`ws`). Host-authoritative:
+  the first player in a room (👑 host) runs the physics at 60 Hz and broadcasts
+  state; everyone else sends inputs and renders the host's state — the same
+  model haxball uses.
+- `index.html` — the whole game: canvas renderer, physics (heavy players,
+  light ball, elastic circle collisions, stadium walls with corner arcs,
+  kick impulse + carry-dribble), menu/lobby UI.
+- Room = the URL hash: `https://host/#room=ABCDE`. No accounts, no database.
+
+## Hosting
+
+Any Node host works (Fly.io, Railway, a VPS, or even a Mac on the LAN).
+The GitHub Pages copy stays available for the offline modes — online rooms
+need the Node server (WebSockets).
+
+## Known limits (by design, for now)
+
+- If the host leaves, the room dies (next joiner becomes host only on reload).
+- No reconnection after a refresh — you rejoin as a new player.
+- Spectators: none (join = play).
