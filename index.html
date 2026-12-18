@@ -61,6 +61,14 @@
   <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (kick). Kick also dribbles the ball / shoots at the goal</div>
 </div>
 
+<div id="join" class="overlay hidden">
+  <h1>Hax<span>Teams</span> ⚽</h1>
+  <div class="sub">You've been invited to a game!</div>
+  <input id="joinName" placeholder="Your name" maxlength="16">
+  <button id="btnJoin">Join game</button>
+  <div class="keys">Press Enter to join</div>
+</div>
+
 <div id="lobby" class="overlay hidden">
   <h1>Hax<span>Teams</span> ⚽</h1>
   <div class="sub">Invite players with this link:</div>
@@ -178,18 +186,32 @@ function beep(freq, dur, vol = 0.12, type = "square") {
 
 // --- UI helpers ---
 function show(id) {
-  for (const el of ["menu", "lobby"]) document.getElementById(el).classList.add("hidden");
+  for (const el of ["menu", "lobby", "join"]) document.getElementById(el).classList.add("hidden");
   if (id) document.getElementById(id).classList.remove("hidden");
 }
 function myName() {
-  const n = document.getElementById("nameInput").value.trim();
-  return n || "Player";
-}
-document.getElementById("nameInput").value = localStorage.getItem("haxteams-name") || "";
+  const el = !document.getElementById("menu").classList.contains("hidden")
+    ? document.getElementById("nameInput")
+    : (!document.getElementById("join").classList.contains("hidden")
+        ? document.getElementById("joinName")
+        : document.getElementById("nameInput"));
+  return el.value.trim() || "Player";
+}document.getElementById("nameInput").value = localStorage.getItem("haxteams-name") || "";
 document.getElementById("nameInput").addEventListener("change", e => {
   localStorage.setItem("haxteams-name", e.target.value.trim());
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "name", name: myName() }));
 });
+document.getElementById("joinName").addEventListener("change", e => {
+  localStorage.setItem("haxteams-name", e.target.value.trim());
+});
+document.getElementById("joinName").addEventListener("keydown", e => {
+  if (e.key === "Enter") document.getElementById("btnJoin").click();
+});
+document.getElementById("btnJoin").onclick = () => {
+  const name = document.getElementById("joinName").value.trim();
+  localStorage.setItem("haxteams-name", name);
+  connect(pendingRoom, name || "Player");
+};
 
 // --- offline modes ---
 document.getElementById("btnPvp").onclick = () => startLocal("pvp");
@@ -226,7 +248,7 @@ function genRoomId() {
   return s;
 }
 
-function connect(roomId) {
+function connect(roomId, name) {
   mode = "online";
   show("lobby");
   document.getElementById("lobbyLink").textContent =
@@ -234,7 +256,7 @@ function connect(roomId) {
   setStatus("Connecting…");
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(proto + "://" + location.host);
-  ws.onopen = () => ws.send(JSON.stringify({ t: "join", room: roomId, name: myName() }));
+  ws.onopen = () => ws.send(JSON.stringify({ t: "join", room: roomId, name: name || myName() }));
   ws.onerror = () => setStatus("⚠ Can't reach the server. Open the game via its server URL (not GitHub Pages).");
   ws.onclose = () => { if (state === "lobby") setStatus("⚠ Connection closed."); };
   ws.onmessage = ev => onNet(JSON.parse(ev.data));
@@ -712,10 +734,16 @@ function frame(t) {
 }
 requestAnimationFrame(frame);
 
-// --- auto-join from hash ---
+// --- auto-join from hash: ask for a name first, then connect ---
+let pendingRoom = null;
 (function checkHash() {
   const m = location.hash.match(/room=([A-Za-z0-9]+)/);
-  if (m) connect(m[1].toUpperCase());
+  if (m) {
+    pendingRoom = m[1].toUpperCase();
+    document.getElementById("joinName").value = localStorage.getItem("haxteams-name") || "";
+    show("join");
+    setTimeout(() => document.getElementById("joinName").focus(), 50);
+  }
 })();
 </script>
 </body>
