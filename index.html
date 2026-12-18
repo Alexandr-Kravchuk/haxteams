@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HaxTeams — футбол на созвоні</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #1a2733; overflow: hidden;
+               font-family: "Segoe UI", system-ui, sans-serif; }
+  #c { display: block; width: 100vw; height: 100vh; }
+  #menu {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: rgba(16, 24, 32, 0.92); color: #eaf2f8; z-index: 10;
+  }
+  #menu h1 { font-size: 44px; margin: 0 0 6px; letter-spacing: 1px; }
+  #menu h1 span { color: #6fcf5f; }
+  #menu .sub { color: #9fb3c8; margin-bottom: 12px; }
+  #menu button {
+    font-size: 20px; padding: 14px 34px; border-radius: 12px; border: 0;
+    background: #2e8b57; color: white; cursor: pointer; min-width: 340px;
+    transition: background .15s;
+  }
+  #menu button:hover { background: #37a566; }
+  .keys { font-size: 13px; color: #8ea4b8; margin-top: -6px; }
+  .keys b { color: #cfe3f0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="menu">
+  <h1>Hax<span>Teams</span> ⚽</h1>
+  <div class="sub">Обери режим — і грайте на созвоні</div>
+  <button id="btnPvp">👥 1 vs 1 (одна клавіатура)</button>
+  <div class="keys"><b>Синій:</b> W A S D + <b>Space</b> (удар) &nbsp;|&nbsp; <b>Червоний:</b> ← ↑ ↓ → + <b>Enter</b> (удар)</div>
+  <button id="btnBot">🤖 Проти бота</button>
+  <div class="keys"><b>Синій:</b> W A S D + <b>Space</b> (удар). Удар = вести м'яч / пиляти по воротах</div>
+</div>
+<script>
+"use strict";
+// ============================================================
+// HaxTeams — haxball-like top-down football on a single canvas.
+// Physics tuned after haxball: heavy players (mass 75), light ball
+// (mass 1), elastic circle collisions, stadium pitch with corner
+// arcs, kick = impulse toward facing direction.
+// ============================================================
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+// --- field geometry (haxball-ish) ---
+const FW = 840, FH = 460;          // field size
+const CORNER_R = 85;               // corner arc radius
+const GOAL_HALF = 70;              // half width of goal mouth
+const GOAL_DEPTH = 42;             // goal recess depth
+const PR = 15, BR = 11;            // player / ball radius
+const PM = 75, BM = 1;             // masses
+
+// --- physics constants ---
+const PLAYER_ACCEL = 0.075;
+const PLAYER_FRICTION = 0.965;
+const PLAYER_MAX_SPEED = 1.6;
+const BALL_FRICTION = 0.991;
+const BALL_MAX_SPEED = 13;
+const E_WALL_BALL = 0.65, E_WALL_PLAYER = 0.2;
+const E_BALL_BALL = 0.85, E_PLAYER_BALL = 0.5, E_PLAYER_PLAYER = 0.35;
+const KICK_POWER = 5.2;
+const KICK_REACH = PR + BR + 8;
+const FIXED_DT = 1000 / 60;
+
+// --- state ---
+let mode = null;                 // 'pvp' | 'bot'
+let state = "menu";              // menu | play | goal
+let goalTimer = 0, goalText = "";
+let score = { left: 0, right: 0 };
+
+function makePlayer(color) {
+  return { pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x:1,y:0}, r: PR, mass: PM, color,
+           kickHeld: false };
+}
+const p1 = makePlayer("#3d7fd9");   // blue, left
+const p2 = makePlayer("#d9534a");   // red, right (or bot)
+const ball = { pos: {x:0,y:0}, vel: {x:0,y:0}, r: BR, mass: BM };
+
+function resetKickoff() {
+  p1.pos = {x:-130,y:0}; p1.vel = {x:0,y:0}; p1.facing = {x:1,y:0};
+  p2.pos = {x: 130,y:0}; p2.vel = {x:0,y:0}; p2.facing = {x:-1,y:0};
+  ball.pos = {x:0,y:0}; ball.vel = {x:0,y:0};
+}
+resetKickoff();
+
+// --- input ---
+const keys = {};
+addEventListener("keydown", e => {
+  if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === " ") p1.kickPressed = true;
+  if (e.key === "Enter") p2.kickPressed = true;
+});
+addEventListener("keyup", e => {
+  keys[e.key.toLowerCase()] = false;
+  if (e.key === " ") p1.kickHeld = false;
+  if (e.key === "Enter") p2.kickHeld = false;
+});
+
+// --- audio (tiny blips) ---
+let AC = null;
+function beep(freq, dur, vol = 0.12, type = "square") {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, AC.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur);
+    o.connect(g).connect(AC.destination);
+    o.start(); o.stop(AC.currentTime + dur);
+  } catch (_) {}
+}
+
+// --- menu ---
+document.getElementById("btnPvp").onclick = () => start("pvp");
+document.getElementById("btnBot").onclick = () => start("bot");
+function start(m) {
+  mode = m;
+  document.getElementById("menu").style.display = "none";
+  score = { left: 0, right: 0 };
+  resetKickoff();
+  state = "play";
+  AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+}
+
+// --- physics helpers ---
+function len(v) { return Math.hypot(v.x, v.y); }
+function clampVel(v, max) {
+  const s = len(v);
+  if (s > max) { v.x *= max / s; v.y *= max / s; }
+}
+
+function collideCircles(a, b, e) {
+  const dx = b.pos.x - a.pos.x, dy = b.pos.y - a.pos.y;
+  const d = Math.hypot(dx, dy) || 0.0001;
+  const overlap = a.r + b.r - d;
+  if (overlap <= 0) return;
+  const nx = dx / d, ny = dy / d;
+  const invA = 1 / a.mass, invB = 1 / b.mass;
+  // separate
+  const total = invA + invB;
+  a.pos.x -= nx * overlap * (invA / total);
+  a.pos.y -= ny * overlap * (invA / total);
+  b.pos.x += nx * overlap * (invB / total);
+  b.pos.y += ny * overlap * (invB / total);
+  // impulse
+  const rvx = b.vel.x - a.vel.x, rvy = b.vel.y - a.vel.y;
+  const vn = rvx * nx + rvy * ny;
+  if (vn > 0) return;
+  const j = -(1 + e) * vn / total;
+  a.vel.x -= j * invA * nx; a.vel.y -= j * invA * ny;
+  b.vel.x += j * invB * nx; b.vel.y += j * invB * ny;
+}
+
+function wallCollide(body, e) {
+  const hw = FW / 2, hh = FH / 2, r = body.r;
+  let p = body.pos, v = body.vel;
+
+  const reflect = nx => {
+    const vn = v.x * nx.x + v.y * nx.y;
+    if (vn > 0) { v.x -= (1 + e) * vn * nx.x; v.y -= (1 + e) * vn * nx.y; }
+  };
+
+  // straight top/bottom walls
+  if (Math.abs(p.x) <= hw - CORNER_R) {
+    if (p.y < -hh + r) { p.y = -hh + r; reflect({x:0,y:1}); }
+    if (p.y >  hh - r) { p.y =  hh - r; reflect({x:0,y:-1}); }
+  }
+  // straight left/right walls (players never enter goal; ball can)
+  const inGoalMouth = Math.abs(p.y) < GOAL_HALF;
+  if (Math.abs(p.y) <= hh - CORNER_R) {
+    if (p.x < -hw + r && !inGoalMouth) { p.x = -hw + r; reflect({x:1,y:0}); }
+    if (p.x >  hw - r && !inGoalMouth) { p.x =  hw - r; reflect({x:-1,y:0}); }
+  }
+  // goal recess side + back walls (mostly ball)
+  if (inGoalMouth && body === ball) {
+    if (Math.abs(p.y) < GOAL_HALF + r) {
+      if (p.x < -hw - GOAL_DEPTH + r) { p.x = -hw - GOAL_DEPTH + r; reflect({x:1,y:0}); }
+      if (p.x >  hw + GOAL_DEPTH - r) { p.x =  hw + GOAL_DEPTH - r; reflect({x:-1,y:0}); }
+    }
+  }
+  // corner arcs
+  const corners = [[1,1],[-1,1],[1,-1],[-1,-1]];
+  for (const [sx, sy] of corners) {
+    if (p.x * sx > hw - CORNER_R && p.y * sy > hh - CORNER_R) {
+      const cx = sx * (hw - CORNER_R), cy = sy * (hh - CORNER_R);
+      let dx = p.x - cx, dy = p.y - cy;
+      let d = Math.hypot(dx, dy);
+      const maxD = CORNER_R - r;
+      if (d > maxD) {
+        if (d < 0.0001) { dx = -sx; dy = -sy; d = 1; }
+        const nx = dx / d, ny = dy / d;
+        p.x = cx + nx * maxD; p.y = cy + ny * maxD;
+        reflect({x:nx, y:ny});
+      }
+    }
+  }
+}
+
+function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
+  const l = Math.hypot(ix, iy);
+  if (l > 0) {
+    ix /= l; iy /= l;
+    pl.vel.x += ix * PLAYER_ACCEL;
+    pl.vel.y += iy * PLAYER_ACCEL;
+    if (len(pl.vel) > 0.35) pl.facing = { x: ix, y: iy };
+  }
+  pl.vel.x *= PLAYER_FRICTION;
+  pl.vel.y *= PLAYER_FRICTION;
+  clampVel(pl.vel, PLAYER_MAX_SPEED);
+  pl.pos.x += pl.vel.x;
+  pl.pos.y += pl.vel.y;
+  wallCollide(pl, E_WALL_PLAYER);
+
+  // kick: impulse on press, gentle carry while held (dribble)
+  const dx = ball.pos.x - pl.pos.x, dy = ball.pos.y - pl.pos.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < KICK_REACH + 4) {
+    if (kickPressed) {
+      ball.vel.x = pl.facing.x * KICK_POWER + pl.vel.x * 0.4;
+      ball.vel.y = pl.facing.y * KICK_POWER + pl.vel.y * 0.4;
+      beep(180, 0.08, 0.1);
+      kickPressed = false;
+    } else if (kickHeld) {
+      // carry the ball in front of the player
+      const tx = pl.pos.x + pl.facing.x * (PR + BR + 3);
+      const ty = pl.pos.y + pl.facing.y * (PR + BR + 3);
+      ball.vel.x = ball.vel.x * 0.5 + (tx - ball.pos.x) * 0.35 + pl.vel.x;
+      ball.vel.y = ball.vel.y * 0.5 + (ty - ball.pos.y) * 0.35 + pl.vel.y;
+    }
+  }
+  pl.kickPressed = false;
+}
+
+// --- bot AI ---
+function botInput() {
+  const goal = { x: FW / 2, y: 0 };
+  const toGoal = { x: goal.x - ball.pos.x, y: goal.y - ball.pos.y };
+  const tl = Math.hypot(toGoal.x, toGoal.y) || 1;
+  const kickDir = { x: toGoal.x / tl, y: toGoal.y / tl };
+  // ideal point: behind the ball relative to the shot direction
+  const target = {
+    x: ball.pos.x - kickDir.x * 22 + (ball.pos.x > FW/2 - 60 ? 30 : 0),
+    y: ball.pos.y - kickDir.y * 22
+  };
+  const dx = target.x - p2.pos.x, dy = target.y - p2.pos.y;
+  let ix = 0, iy = 0;
+  if (Math.hypot(dx, dy) > 6) { ix = dx; iy = dy; }
+  const ballDist = Math.hypot(ball.pos.x - p2.pos.x, ball.pos.y - p2.pos.y);
+  let kickPressed = false, kickHeld = false;
+  if (ballDist < KICK_REACH + 2) {
+    kickPressed = true;      // bot kicks whenever ball is in reach
+    kickHeld = false;
+  } else if (ballDist < 60 && len(p2.vel) < 0.5) {
+    kickHeld = true;         // occasionally carry
+  }
+  return [ix, iy, kickPressed, kickHeld];
+}
+
+// --- step ---
+function step() {
+  if (state === "goal") {
+    goalTimer--;
+    if (goalTimer <= 0) { resetKickoff(); state = "play"; }
+    return;
+  }
+  if (state !== "play") return;
+
+  // player 1 (blue, left)
+  let ix = 0, iy = 0;
+  if (keys["a"]) ix -= 1; if (keys["d"]) ix += 1;
+  if (keys["w"]) iy -= 1; if (keys["s"]) iy += 1;
+  movePlayer(p1, ix, iy, !!p1.kickPressed, keys[" "]);
+
+  // player 2 / bot (red, right)
+  if (mode === "bot") {
+    const [bx, by, bp, bh] = botInput();
+    movePlayer(p2, bx, by, bp, bh);
+  } else {
+    ix = 0; iy = 0;
+    if (keys["arrowleft"]) ix -= 1; if (keys["arrowright"]) ix += 1;
+    if (keys["arrowup"]) iy -= 1; if (keys["arrowdown"]) iy += 1;
+    movePlayer(p2, ix, iy, !!p2.kickPressed, keys["enter"]);
+  }
+
+  // ball
+  ball.vel.x *= BALL_FRICTION;
+  ball.vel.y *= BALL_FRICTION;
+  clampVel(ball.vel, BALL_MAX_SPEED);
+  ball.pos.x += ball.vel.x;
+  ball.pos.y += ball.vel.y;
+
+  // collisions
+  collideCircles(p1, p2, E_PLAYER_PLAYER);
+  collideCircles(p1, ball, E_PLAYER_BALL);
+  collideCircles(p2, ball, E_PLAYER_BALL);
+  wallCollide(ball, E_WALL_BALL);
+
+  // goals
+  if (ball.pos.x < -FW / 2 - BR * 0.4 && Math.abs(ball.pos.y) < GOAL_HALF + BR * 0.6) {
+    score.right++; goalText = "ГОЛ ЧЕРВОНИМ! 🔴";
+    state = "goal"; goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
+  } else if (ball.pos.x > FW / 2 + BR * 0.4 && Math.abs(ball.pos.y) < GOAL_HALF + BR * 0.6) {
+    score.left++; goalText = "ГОЛ СИНІМ! 🔵";
+    state = "goal"; goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
+  }
+}
+
+// --- rendering ---
+function resize() {
+  canvas.width = innerWidth * devicePixelRatio;
+  canvas.height = innerHeight * devicePixelRatio;
+}
+addEventListener("resize", resize);
+resize();
+
+function stadiumPath(g) {
+  const hw = FW / 2, hh = FH / 2, r = CORNER_R;
+  g.beginPath();
+  g.moveTo(-hw + r, -hh);
+  g.lineTo(hw - r, -hh);
+  g.arc(hw - r, -hh + r, r, -Math.PI / 2, 0);
+  g.lineTo(hw, hh - r);
+  g.arc(hw - r, hh - r, r, 0, Math.PI / 2);
+  g.lineTo(-hw + r, hh);
+  g.arc(-hw + r, hh - r, r, Math.PI / 2, Math.PI);
+  g.lineTo(-hw, -hh + r);
+  g.arc(-hw + r, -hh + r, r, Math.PI, Math.PI * 1.5);
+  g.closePath();
+}
+
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#1a2733";
+  ctx.fillRect(0, 0, W, H);
+
+  const scale = Math.min(W / (FW + 220), H / (FH + 2 * GOAL_DEPTH + 140));
+  ctx.setTransform(scale, 0, 0, scale, W / 2, H / 2);
+
+  // pitch shadow
+  ctx.save();
+  ctx.translate(0, 6);
+  stadiumPath(ctx);
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fill();
+  ctx.restore();
+
+  // pitch
+  stadiumPath(ctx);
+  ctx.fillStyle = "#2d7a2d";
+  ctx.fill();
+  // stripes
+  ctx.save();
+  stadiumPath(ctx);
+  ctx.clip();
+  const stripes = 8;
+  for (let i = 0; i < stripes; i++) {
+    if (i % 2 === 0) continue;
+    ctx.fillStyle = "#338833";
+    ctx.fillRect(-FW / 2 + (i * FW) / stripes, -FH / 2, FW / stripes, FH);
+  }
+  ctx.restore();
+
+  // border
+  stadiumPath(ctx);
+  ctx.strokeStyle = "#e8f0e8";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // center line + circle
+  ctx.beginPath();
+  ctx.moveTo(0, -FH / 2); ctx.lineTo(0, FH / 2);
+  ctx.strokeStyle = "#e8f0e8"; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, 62, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, 5, 0, Math.PI * 2);
+  ctx.fillStyle = "#e8f0e8"; ctx.fill();
+
+  // goals
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillRect(s === -1 ? -FW / 2 - GOAL_DEPTH : FW / 2, -GOAL_HALF, GOAL_DEPTH, GOAL_HALF * 2);
+    ctx.strokeStyle = "#e8f0e8"; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(s * FW / 2, -GOAL_HALF);
+    ctx.lineTo(s * (FW / 2 + GOAL_DEPTH), -GOAL_HALF);
+    ctx.lineTo(s * (FW / 2 + GOAL_DEPTH), GOAL_HALF);
+    ctx.lineTo(s * FW / 2, GOAL_HALF);
+    ctx.stroke();
+  }
+
+  drawDisc(ball.pos, BR, "#f5f5f5", "#b8b8b8", 3, null);
+  drawDisc(p1.pos, PR, p1.color, "#1e4a80", 3, p1.facing);
+  drawDisc(p2.pos, PR, p2.color, "#8a2e28", 3, p2.facing);
+
+  // HUD (screen space)
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  const sw = innerWidth, sh = innerHeight;
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  const bw = 150, bh = 44;
+  roundRect(sw / 2 - bw / 2, 12, bw, bh, 10);
+  ctx.fill();
+  ctx.fillStyle = "#7fb2e8"; ctx.font = "bold 28px 'Segoe UI', sans-serif";
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  ctx.fillText(score.left, sw / 2 - 18, 12 + bh / 2);
+  ctx.fillStyle = "#fff"; ctx.textAlign = "center";
+  ctx.fillText(":", sw / 2, 12 + bh / 2);
+  ctx.fillStyle = "#e89089"; ctx.textAlign = "left";
+  ctx.fillText(score.right, sw / 2 + 18, 12 + bh / 2);
+
+  if (state === "goal") {
+    ctx.fillStyle = "rgba(0,0,0,0.5)";
+    ctx.fillRect(0, sh / 2 - 55, sw, 110);
+    ctx.fillStyle = "#fff"; ctx.textAlign = "center";
+    ctx.font = "bold 46px 'Segoe UI', sans-serif";
+    ctx.fillText(goalText, sw / 2, sh / 2);
+  }
+
+  if (state !== "menu" && state !== "play" && state !== "goal") { /* noop */ }
+  // menu button hint
+  if (state === "play" || state === "goal") {
+    ctx.fillStyle = "rgba(255,255,255,0.35)";
+    ctx.font = "13px 'Segoe UI', sans-serif";
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    ctx.fillText("Esc — меню", 12, sh - 12);
+  }
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawDisc(pos, r, fill, stroke, lw, facing) {
+  ctx.beginPath();
+  ctx.ellipse(pos.x + 2, pos.y + 4, r, r * 0.85, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lw;
+  ctx.stroke();
+  if (facing) {
+    ctx.beginPath();
+    ctx.moveTo(pos.x + facing.x * r * 0.3, pos.y + facing.y * r * 0.3);
+    ctx.lineTo(pos.x + facing.x * r * 0.85, pos.y + facing.y * r * 0.85);
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+}
+
+addEventListener("keydown", e => {
+  if (e.key === "Escape" && state !== "menu") {
+    state = "menu";
+    document.getElementById("menu").style.display = "flex";
+  }
+});
+
+// --- main loop (fixed timestep) ---
+let acc = 0, last = performance.now();
+function frame(t) {
+  acc += Math.min(t - last, 120);
+  last = t;
+  while (acc >= FIXED_DT) { step(); acc -= FIXED_DT; }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
