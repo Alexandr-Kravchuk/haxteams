@@ -208,6 +208,12 @@ function resetKickoff() {
 
 // --- input ---
 const keys = {};
+// menu buttons keep focus after a click → Space/Enter would re-trigger them
+// mid-match (kick looks dead because the kickoff resets). Blur on click.
+document.addEventListener("click", e => {
+  const b = e.target.closest && e.target.closest("button");
+  if (b) b.blur();
+});
 const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
 let touchVec = null;      // analog movement from the virtual joystick
 let touchKickHeld = false;
