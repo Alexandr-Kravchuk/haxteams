@@ -241,6 +241,17 @@ const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in win
 let touchVec = null;      // analog movement from the virtual joystick
 let touchKickHeld = false;
 let kickTouchOwner = null;   // which local player the KICK touch controls
+let stickTouchOwner = null;  // which local player the joystick controls
+
+// wipe every touch state: used when a match starts or ends, so a finger left
+// on the glass cannot block the next press
+function resetTouch() {
+  stickTouchId = null; stickOrigin = null; touchVec = null; stickTouchOwner = null;
+  kickTouchId = null; touchKickHeld = false; kickTouchOwner = null;
+  stickEl.style.visibility = "hidden";
+  nubEl.style.transform = "translate(0px, 0px)";
+  kickEl.classList.remove("pressed");
+}
 
 const stickEl = document.getElementById("stick");
 const nubEl = document.getElementById("nub");
@@ -255,6 +266,8 @@ touchEl.addEventListener("touchstart", e => {
       // left half: floating joystick appears where the finger lands
       stickTouchId = t.identifier;
       stickOrigin = { x: t.clientX, y: t.clientY };
+      // one physical stick on a shared screen: it belongs to one player
+      stickTouchOwner = players.find(p => p.local && !p.bot) || null;
       stickEl.style.left = (t.clientX - 62) + "px";
       stickEl.style.top = (t.clientY - 62) + "px";
       stickEl.style.visibility = "visible";
@@ -278,7 +291,7 @@ touchEl.addEventListener("touchmove", e => {
 function endTouch(e) {
   for (const t of e.changedTouches) {
     if (t.identifier === stickTouchId) {
-      stickTouchId = null; stickOrigin = null; touchVec = null;
+      stickTouchId = null; stickOrigin = null; touchVec = null; stickTouchOwner = null;
       nubEl.style.transform = "translate(0px, 0px)";
       stickEl.style.visibility = "hidden";
     } else if (t.identifier === kickTouchId) {
@@ -307,7 +320,7 @@ touchEl.addEventListener("touchcancel", e => {
     }
     if (t.identifier === stickTouchId) {
       stickCancelled = true;
-      stickTouchId = null; stickOrigin = null; touchVec = null;
+      stickTouchId = null; stickOrigin = null; touchVec = null; stickTouchOwner = null;
       nubEl.style.transform = "translate(0px, 0px)";
       stickEl.style.visibility = "hidden";
     }
@@ -358,10 +371,7 @@ addEventListener("keyup", e => {
 addEventListener("blur", () => {
   // a tab that loses focus must not keep keys / touches stuck down
   for (const k in keys) keys[k] = false;
-  touchKickHeld = false;
-  touchVec = null; stickTouchId = null; stickOrigin = null; kickTouchId = null;
-  stickEl.style.visibility = "hidden";
-  kickEl.classList.remove("pressed");
+  resetTouch();
   for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; p.kickUp = false; }
   sendCancel();   // a backgrounded tab stops producing frames: send NOW
 });
@@ -748,6 +758,7 @@ function rehome(pl, team) {
 function leaveSession() {
   tearingDown = true;
   clearTimeout(connTimer);
+  resetTouch();
   if (peer) { peer.destroy(); peer = null; }
   tearingDown = false;
   hostConn = null;
@@ -778,6 +789,7 @@ function setStatus(s) { document.getElementById("lobbyStatus").textContent = s; 
 
 function hostStart() {
   if (!roomMeta.length) return;    // room not ready: nothing to start
+  resetTouch();   // a finger left on the glass must not block the new match
   goalText = "";
   players = roomMeta.map(r => makePlayer(r.id, r.name, r.team, r.id === myId));
   score = { left: 0, right: 0 };
@@ -965,7 +977,7 @@ function holdsKick(pl) {
 
 function localInput(pl) {
   let ix = 0, iy = 0;
-  if (pl.local && touchVec) {
+  if (pl.local && stickTouchOwner === pl && touchVec) {
     if (Math.hypot(touchVec.x, touchVec.y) > 0.25) { ix = touchVec.x; iy = touchVec.y; }
   } else {
     const WASD = [["w",0,-1],["s",0,1],["a",-1,0],["d",1,0]];
@@ -978,9 +990,7 @@ function localInput(pl) {
   }
   const kp = pl.kickPulse > 0;   // consumed by getInput / sendInput, not here
   const up = pl.kickUp; pl.kickUp = false;   // consumed the same way
-  const kh = touchKickHeld
-    || (pl.local && mode !== "pvp" && (keys[" "] || keys["enter"]))
-    || (pl.team === "blue" ? !!keys[" "] : !!keys["enter"]);
+  const kh = holdsKick(pl);
   return [ix, iy, kp, kh, up];
 }
 
