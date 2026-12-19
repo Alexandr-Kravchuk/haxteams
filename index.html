@@ -648,23 +648,28 @@ function hostOnData(conn, m) {
       const ri = remoteInputs.get(entry.id);
       if (ri) {
         // resuming after a gap: flush the zombie hold BEFORE the new input lands
+        var gapFlush = false;
         if (performance.now() - ri.lastSeen > 400) {
           if (pl) dropBall(pl);
           kickQueue.delete(entry.id);
           upQueue.delete(entry.id);   // a release that died with the pause dies too
+          gapFlush = true;
         }
         ri.d = m.d; ri.kh = !!m.kh;
         ri.lastSeen = performance.now();
       } else {
         remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh, lastSeen: performance.now() });
       }
-      // releases accumulate: two fast taps must give two shots, not one
       // releases are absolute counts: only the delta over lastU adds to the queue
       if (m.u !== undefined) {
         const prev = lastU.get(entry.id) || 0;
         lastU.set(entry.id, m.u);
-        const delta = Math.min(4, Math.max(0, m.u - prev));
-        if (delta) upQueue.set(entry.id, (upQueue.get(entry.id) || 0) + delta);
+        if (gapFlush && !m.k) {
+          // in-flight release from before the pause: adopt as baseline, no delta
+        } else {
+          const delta = Math.min(4, Math.max(0, m.u - prev));
+          if (delta) upQueue.set(entry.id, (upQueue.get(entry.id) || 0) + delta);
+        }
       }
     }
     if (m.k) kickQueue.set(entry.id, (kickQueue.get(entry.id) || 0) + Math.min(m.k, 4));
@@ -1016,10 +1021,12 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
   // give two shots, an orphan release expires before it can fire on a later grab
   let presses = Math.min(kickPressed, 3);
   let releases = Math.min(kickUp, 3);
+  let grabbed = false;
   while (presses > 0 && !pl.carrying && dist < KICK_REACH + 4 &&
          (ball.owner === null || ball.owner === pl.id)) {
     pl.carrying = true;
     ball.owner = pl.id;
+    grabbed = true;
     consumePress(pl); presses--;
     beep(180, 0.06, 0.08);
     if (releases > 0) {
@@ -1029,6 +1036,7 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
       ball.vel.y = dir.y * KICK_POWER + pl.vel.y * 0.5;
       dropBall(pl);
       consumeRelease(pl); releases--;
+      grabbed = false;
       pl.noGrabUntil = performance.now() + 250;   // a held key must not re-grab at once
       beep(180, 0.08, 0.1);
     }
@@ -1063,9 +1071,9 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
       dropBall(pl);  // lost the ball while holding
     }
   }
-  // an orphan release (not carrying, no press to pair it with) dies this tick:
-  // it must not fire on a later, unrelated grab
-  if (releases > 0 && presses === 0 && !pl.carrying) {
+  // an orphan release dies this tick: not carrying, and either nothing pending
+  // to pair it with or a grab already happened (its pair was spent in the loop)
+  if (releases > 0 && !pl.carrying && (presses === 0 || grabbed)) {
     if (pl.local) pl.kickUp = 0;
     else upQueue.delete(pl.id);
   }
