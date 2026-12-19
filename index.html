@@ -220,7 +220,7 @@ function makePlayer(id, name, team, local) {
   return {
     id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
-    r: PR, mass: PM, kickPulse: 0, kickUp: 0, kickUpTotal: 0, kickUpAt: 0, noGrabUntil: 0,
+    r: PR, mass: PM, kickPulse: 0, kickUp: 0, kickUpTotal: 0, noGrabUntil: 0,
   };
 }
 
@@ -326,7 +326,6 @@ function endTouch(e) {
       if (wasHeld && kickTouchOwner && !holdsKick(kickTouchOwner)) {
         kickTouchOwner.kickUp++;
         kickTouchOwner.kickUpTotal++;
-        kickTouchOwner.kickUpAt = performance.now();
       }
       kickTouchOwner = null;
     }
@@ -397,7 +396,7 @@ addEventListener("keyup", e => {
   keys[key] = false;
   if (!kickKey) return;
   for (const pl of holders) {
-    if (!holdsKick(pl)) { pl.kickUp++; pl.kickUpTotal++; pl.kickUpAt = performance.now(); }
+    if (!holdsKick(pl)) { pl.kickUp++; pl.kickUpTotal++; }
   }
 });
 addEventListener("blur", () => {
@@ -665,11 +664,7 @@ function hostOnData(conn, m) {
         const prev = lastU.get(entry.id) || 0;
         lastU.set(entry.id, m.u);
         const delta = Math.min(4, Math.max(0, m.u - prev));
-        if (delta) {
-          const q = upQueue.get(entry.id);
-          if (q) q.n += delta;
-          else upQueue.set(entry.id, { n: delta, at: performance.now() });
-        }
+        if (delta) upQueue.set(entry.id, (upQueue.get(entry.id) || 0) + delta);
       }
     }
     if (m.k) kickQueue.set(entry.id, (kickQueue.get(entry.id) || 0) + Math.min(m.k, 4));
@@ -985,10 +980,7 @@ function consumePress(pl) {
 }
 function consumeRelease(pl) {
   if (pl.local) pl.kickUp = Math.max(0, pl.kickUp - 1);
-  else {
-    const q = upQueue.get(pl.id);
-    if (q) { q.n--; if (q.n <= 0) upQueue.delete(pl.id); }
-  }
+  else upQueue.set(pl.id, Math.max(0, (upQueue.get(pl.id) || 0) - 1));
 }
 
 function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
@@ -1024,7 +1016,6 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
   // give two shots, an orphan release expires before it can fire on a later grab
   let presses = Math.min(kickPressed, 3);
   let releases = Math.min(kickUp, 3);
-  if (releases > 0 && performance.now() - pl.kickUpAt > 600) releases = 0;
   while (presses > 0 && !pl.carrying && dist < KICK_REACH + 4 &&
          (ball.owner === null || ball.owner === pl.id)) {
     pl.carrying = true;
@@ -1148,9 +1139,7 @@ function getInput(pl) {
   }
   const kp = kickQueue.get(pl.id) || 0;   // COUNT
   if (!ri) return [0, 0, kp, false, null, 0];
-  const q = upQueue.get(pl.id);
-  // a release older than 600 ms is an orphan: it must not fire on a later grab
-  const up = (q && performance.now() - q.at < 600) ? q.n : 0;
+  const up = upQueue.get(pl.id) || 0;     // COUNT
   return [ri.d[0], ri.d[1], kp, ri.kh, null, up];
 }
 
