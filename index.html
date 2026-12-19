@@ -219,7 +219,7 @@ function makePlayer(id, name, team, local) {
   return {
     id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
-    r: PR, mass: PM, kickPulse: 0, kickUp: 0,
+    r: PR, mass: PM, kickPulse: 0, kickUp: 0, kickUpTotal: 0,
   };
 }
 
@@ -253,7 +253,8 @@ let stickTouchOwner = null;  // which local player the joystick controls
 // pending kick events (pulse / release) queued on the Full Time screen must
 // not leak into the new match
 function clearKickEvents() {
-  for (const p of players) { p.kickPulse = 0; p.kickUp = 0; }
+  for (const p of players) { p.kickPulse = 0; p.kickUp = 0; p.kickUpTotal = 0; }
+  upSentTotal = 0;
   // a press that began before the match (or during the celebration) must not
   // carry its hold into play either — keys AND the touch kick
   keys[" "] = false; keys["enter"] = false;
@@ -323,6 +324,7 @@ function endTouch(e) {
       // fire the shot only for the player this touch was holding
       if (wasHeld && kickTouchOwner && !holdsKick(kickTouchOwner)) {
         kickTouchOwner.kickUp++;
+        kickTouchOwner.kickUpTotal++;
       }
       kickTouchOwner = null;
     }
@@ -393,7 +395,7 @@ addEventListener("keyup", e => {
   keys[key] = false;
   if (!kickKey) return;
   for (const pl of holders) {
-    if (!holdsKick(pl)) pl.kickUp++;
+    if (!holdsKick(pl)) { pl.kickUp++; pl.kickUpTotal++; }
   }
 });
 addEventListener("blur", () => {
@@ -877,7 +879,7 @@ function applyState(m) {
 
 // send my input to the host (on change + periodic keepalive)
 let lastSent = "";
-let upPending = 0;   // releases accumulated between two sends
+let upSentTotal = 0;   // releases already sent: the wire carries deltas
 // Interrupt events: sendCancel says "the touch is gone" (ball drops now),
 // sendNeutral says "movement stopped" (stick cancelled, kick hold intact).
 function sendCancel(kh) {
@@ -895,16 +897,16 @@ function sendNeutral(kh) {
 
 function sendInput(pl) {
   if (!hostConn || !hostConn.open) return;
-  const [ix, iy, kp, kh, up] = localInput(pl);
+  const [ix, iy, kp, kh] = localInput(pl);
   // pulses AND releases travel as COUNTS: two taps between two sends must not merge
   const k = pl.kickPulse; pl.kickPulse = 0;
-  if (up) upPending++;
-  const sig = ix + "," + iy + "," + k + "," + (kh ? 1 : 0) + "," + upPending;
+  const u = Math.max(0, pl.kickUpTotal - upSentTotal);
+  upSentTotal = pl.kickUpTotal;
+  const sig = ix + "," + iy + "," + k + "," + (kh ? 1 : 0) + "," + u;
   const now = performance.now();
-  if (k > 0 || upPending || sig !== lastSent || now - (sendInput.t || 0) > 150) {
+  if (k > 0 || u > 0 || sig !== lastSent || now - (sendInput.t || 0) > 150) {
     lastSent = sig; sendInput.t = now;
-    hostConn.send({ t: "in", d: [ix, iy], k, kh: !!kh, u: upPending, e: matchEpoch, s: kickSeq });
-    upPending = 0;
+    hostConn.send({ t: "in", d: [ix, iy], k, kh: !!kh, u, e: matchEpoch, s: kickSeq });
   }
 }
 
@@ -962,6 +964,17 @@ function wallCollide(body, e) {
   }
 }
 
+// a press is spent once it grabbed, a release once it fired: a tap whose ball
+// was out of reach stays queued and fires on a later tick
+function consumePress(pl) {
+  if (pl.local) pl.kickPulse = Math.max(0, pl.kickPulse - 1);
+  else kickQueue.set(pl.id, Math.max(0, (kickQueue.get(pl.id) || 0) - 1));
+}
+function consumeRelease(pl) {
+  if (pl.local) pl.kickUp = Math.max(0, pl.kickUp - 1);
+  else upQueue.set(pl.id, Math.max(0, (upQueue.get(pl.id) || 0) - 1));
+}
+
 function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
   const l = Math.hypot(ix, iy);
   if (l > 0) {
@@ -991,6 +1004,7 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
       (ball.owner === null || ball.owner === pl.id)) {
     pl.carrying = true;
     ball.owner = pl.id;
+    if (kickPressed) consumePress(pl);   // the press is spent once it grabbed
     beep(180, 0.06, 0.08);
   }
   if (pl.carrying) {
@@ -1000,6 +1014,7 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
       ball.vel.x = dir.x * KICK_POWER + pl.vel.x * 0.5;
       ball.vel.y = dir.y * KICK_POWER + pl.vel.y * 0.5;
       dropBall(pl);
+      consumeRelease(pl);   // the release is spent once it fired
       beep(180, 0.08, 0.1);
     } else if (!kickHeld) {
       dropBall(pl);   // hold lost without a release event: drop, no shot
@@ -1037,7 +1052,7 @@ function localInput(pl) {
     for (const [key, dx, dy] of k) if (keys[key]) { ix += dx; iy += dy; }
   }
   const kp = pl.kickPulse > 0;   // consumed by getInput / sendInput, not here
-  const up = pl.kickUp > 0; pl.kickUp = Math.max(0, pl.kickUp - 1);   // one release per tick
+  const up = pl.kickUp > 0;   // movePlayer consumes one release per shot
   const kh = holdsKick(pl);
   return [ix, iy, kp, kh, up];
 }
@@ -1068,7 +1083,6 @@ function getInput(pl) {
   if (pl.bot) return botInput(pl);
   if (pl.local) {
     const r = localInput(pl);
-    if (r[2]) pl.kickPulse = 0;   // consume the pulse once it reached movePlayer
     return [r[0], r[1], r[2], r[3], null, r[4]];
   }
   // kick pulses live in their own queue: a fast tap must survive until read
@@ -1083,10 +1097,8 @@ function getInput(pl) {
     return [0, 0, false, false, null, false];
   }
   const kp = (kickQueue.get(pl.id) || 0) > 0;
-  if (kp) kickQueue.set(pl.id, kickQueue.get(pl.id) - 1);
   if (!ri) return [0, 0, kp, false, null, false];
   const up = (upQueue.get(pl.id) || 0) > 0;
-  if (up) upQueue.set(pl.id, upQueue.get(pl.id) - 1);
   return [ri.d[0], ri.d[1], kp, ri.kh, null, up];
 }
 
