@@ -315,7 +315,8 @@ touchEl.addEventListener("touchcancel", e => {
       kickCancelled = true;
       kickTouchId = null; touchKickHeld = false;
       const pl = kickTouchOwner || players.find(p => p.local && !p.bot);
-      if (pl) { dropBall(pl); pl.kickPulse = 0; pl.kickUp = false; }
+      // drop only if this release ended their hold (a key may still hold)
+      if (pl && !holdsKick(pl)) { dropBall(pl); pl.kickPulse = 0; }
       kickEl.classList.remove("pressed");
     }
     if (t.identifier === stickTouchId) {
@@ -325,7 +326,7 @@ touchEl.addEventListener("touchcancel", e => {
       stickEl.style.visibility = "hidden";
     }
   }
-  if (kickCancelled) sendCancel();
+  if (kickCancelled) sendCancel(players.some(p => p.local && !p.bot && holdsKick(p)));
   else if (stickCancelled) sendNeutral(khNow);
 });
 
@@ -373,7 +374,7 @@ addEventListener("blur", () => {
   for (const k in keys) keys[k] = false;
   resetTouch();
   for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; p.kickUp = false; }
-  sendCancel();   // a backgrounded tab stops producing frames: send NOW
+  sendCancel(players.some(p => p.local && !p.bot && holdsKick(p)));   // send NOW
 });
 document.addEventListener("visibilitychange", () => {
   // a backgrounded tab throttles rAF: pause the match clock while hidden
@@ -599,10 +600,10 @@ function hostOnData(conn, m) {
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
-      // an interrupt drops the ball: release is an explicit event, never this
-      if (pl) dropBall(pl);
+      // an interrupt drops the ball unless a key still holds it
+      if (pl && !m.kh) dropBall(pl);
       kickQueue.delete(entry.id);
-      remoteInputs.set(entry.id, { d: [0, 0], kh: false, up: false, lastSeen: performance.now() });
+      remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, up: false, lastSeen: performance.now() });
       return;
     }
     if (Array.isArray(m.d) && m.d.length === 2 && isFinite(m.d[0]) && isFinite(m.d[1])) {
@@ -823,7 +824,7 @@ function applyState(m) {
     score.left = m.s[0]; score.right = m.s[1];
     if (Number.isFinite(m.mt)) matchTime = m.mt;
     if (m.tf) { fullTimeText = m.tf; state = "fulltime"; return; }
-    if (state === "fulltime") state = "play";
+    if (state === "fulltime") { resetTouch(); state = "play"; }
     if (m.g && !goalText) { beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140); }
     goalText = m.g;
     state = m.g ? "goal" : "play";
@@ -834,9 +835,9 @@ function applyState(m) {
 let lastSent = "";
 // Interrupt events: sendCancel says "the touch is gone" (ball drops now),
 // sendNeutral says "movement stopped" (stick cancelled, kick hold intact).
-function sendCancel() {
+function sendCancel(kh) {
   if (hostConn && hostConn.open) {
-    hostConn.send({ t: "in", d: [0, 0], k: 0, kh: false, cancel: true });
+    hostConn.send({ t: "in", d: [0, 0], k: 0, kh, cancel: true });
     lastSent = "";
   }
 }
@@ -1130,6 +1131,7 @@ document.getElementById("btnMenu").onclick = () => {
   show("menu");
 };
 document.getElementById("btnAgain").onclick = () => {
+  resetTouch();   // fingers left on the glass must not block the new match
   score = { left: 0, right: 0 };
   goalText = "";   // a stale goal banner would freeze the guests in "goal"
   matchTime = MATCH_TIME;
