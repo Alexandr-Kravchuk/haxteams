@@ -290,8 +290,7 @@ touchEl.addEventListener("touchend", endTouch);
 touchEl.addEventListener("touchcancel", e => {
   // cancel = drop everything without firing a shot
   const khNow = touchKickHeld || !!keys[" "] || !!keys["enter"];   // capture before clearing
-  let kickCancelled = false, stickCancelled = false;
-  for (const t of e.changedTouches) {
+  let kickCancelled = false, stickCancelled = false;  for (const t of e.changedTouches) {
     if (t.identifier === kickTouchId) {
       kickCancelled = true;
       kickTouchId = null; touchKickHeld = false;
@@ -306,7 +305,7 @@ touchEl.addEventListener("touchcancel", e => {
       stickEl.style.visibility = "hidden";
     }
   }
-  if (kickCancelled) sendCancel(khNow);
+  if (kickCancelled) sendCancel();
   else if (stickCancelled) sendNeutral(khNow);
 });
 
@@ -336,26 +335,28 @@ addEventListener("keydown", e => {
   }
 });
 addEventListener("keyup", e => {
-  keys[e.key.toLowerCase()] = false;
-  if (e.key === " " || e.key === "Enter") {
-    // keyup = an explicit release event: the host fires the shot on it,
-    // never on a mere kh:false (which blur/cancel also produce)
-    const pl = players.find(p => p.local && !p.bot && p.team === (e.key === " " ? "blue" : "red")) ||
-               players.find(p => p.local && !p.bot) ||
-               players.find(p => p.local);
-    if (pl) pl.kickUp = true;
+  const key = e.key.toLowerCase();
+  const kickKey = key === " " || key === "enter";
+  keys[key] = false;
+  if (!kickKey) return;
+  // release fires only for a player whose hold THIS keyup ended:
+  // another held key may keep their ball stuck
+  for (const pl of players) {
+    if (!pl.local || pl.bot || !pl.carrying) continue;
+    const stillHeld = touchKickHeld ||
+      (pl.team === "blue" ? (!!keys[" "] || !!keys["enter"]) : !!keys["enter"]);
+    if (!stillHeld) pl.kickUp = true;
   }
 });
 addEventListener("blur", () => {
   // a tab that loses focus must not keep keys / touches stuck down
-  const khNow = touchKickHeld || !!keys[" "] || !!keys["enter"];
   for (const k in keys) keys[k] = false;
   touchKickHeld = false;
   touchVec = null; stickTouchId = null; stickOrigin = null; kickTouchId = null;
   stickEl.style.visibility = "hidden";
   kickEl.classList.remove("pressed");
   for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; }
-  sendCancel(khNow);   // a backgrounded tab stops producing frames: send NOW
+  sendCancel();   // a backgrounded tab stops producing frames: send NOW
 });
 document.addEventListener("visibilitychange", () => {
   // a backgrounded tab throttles rAF: pause the match clock while hidden
@@ -581,10 +582,10 @@ function hostOnData(conn, m) {
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
-      // an interrupt: a still-held kick keeps the ball, a released one drops it
-      if (pl && !m.kh) dropBall(pl);
+      // an interrupt drops the ball: release is an explicit event, never this
+      if (pl) dropBall(pl);
       kickQueue.delete(entry.id);
-      remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, up: false, lastSeen: performance.now() });
+      remoteInputs.set(entry.id, { d: [0, 0], kh: false, up: false, lastSeen: performance.now() });
       return;
     }
     if (Array.isArray(m.d) && m.d.length === 2 && isFinite(m.d[0]) && isFinite(m.d[1])) {
@@ -595,7 +596,10 @@ function hostOnData(conn, m) {
           if (pl) dropBall(pl);
           kickQueue.delete(entry.id);
         }
-        ri.d = m.d; ri.kh = !!m.kh; ri.up = !!m.up; ri.lastSeen = performance.now();
+        // up is sticky: a plain packet must not erase a release that landed
+        // in the same tick as this one
+        ri.d = m.d; ri.kh = !!m.kh; ri.up = ri.up || !!m.up;
+        ri.lastSeen = performance.now();
       } else {
         remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh, up: !!m.up, lastSeen: performance.now() });
       }
@@ -808,12 +812,11 @@ function applyState(m) {
 
 // send my input to the host (on change + periodic keepalive)
 let lastSent = "";
-// Interrupt events: sendCancel says "the hold may survive" (kick touch went
-// away), sendNeutral says "movement stopped" (stick cancelled, kick intact).
-// Both capture the hold state BEFORE the handlers clear it.
-function sendCancel(kh) {
+// Interrupt events: sendCancel says "the touch is gone" (ball drops now),
+// sendNeutral says "movement stopped" (stick cancelled, kick hold intact).
+function sendCancel() {
   if (hostConn && hostConn.open) {
-    hostConn.send({ t: "in", d: [0, 0], k: 0, kh, cancel: true });
+    hostConn.send({ t: "in", d: [0, 0], k: 0, kh: false, cancel: true });
     lastSent = "";
   }
 }
