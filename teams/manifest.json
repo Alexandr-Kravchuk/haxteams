@@ -1,0 +1,58 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.19/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.19",
+  "version": "1.0.0",
+  "id": "b565ae55-6bc3-4a0c-b8a5-45d2ae1b317b",
+  "developer": {
+    "name": "Alex Kravchuk",
+    "websiteUrl": "https://github.com/Alexandr-Kravchuk/haxteams",
+    "privacyUrl": "https://github.com/Alexandr-Kravchuk/haxteams#privacy",
+    "termsOfUseUrl": "https://github.com/Alexandr-Kravchuk/haxteams#terms-of-use"
+  },
+  "name": {
+    "short": "HaxTeams",
+    "full": "HaxTeams — football on a call"
+  },
+  "description": {
+    "short": "Top-down team football you can play right inside a chat, channel or meeting.",
+    "full": "HaxTeams is a haxball-like top-down football game. Add it as a tab to a chat, a channel or a meeting and everyone who opens the tab lands in the same room: pick a team (up to 4 vs 4), the first player in hosts the match. In a meeting, share the pitch to the stage. The personal tab also has 1 vs 1 on one keyboard, a bot to practise against, and rooms you can invite anyone to with a link."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#2D7A2D",
+  "staticTabs": [
+    {
+      "entityId": "play",
+      "name": "Play",
+      "contentUrl": "{{BASE_URL}}?teams=1",
+      "websiteUrl": "{{BASE_URL}}",
+      "scopes": ["personal"]
+    }
+  ],
+  "configurableTabs": [
+    {
+      "configurationUrl": "{{BASE_URL}}?config=1",
+      "canUpdateConfiguration": false,
+      "scopes": ["team", "groupChat"],
+      "context": [
+        "channelTab",
+        "privateChatTab",
+        "meetingChatTab",
+        "meetingDetailsTab",
+        "meetingSidePanel",
+        "meetingStage"
+      ]
+    }
+  ],
+  "permissions": ["identity"],
+  "validDomains": ["{{DOMAIN}}"],
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        { "name": "MeetingStage.Write.Chat", "type": "Delegated" }
+      ]
+    }
+  }
+}

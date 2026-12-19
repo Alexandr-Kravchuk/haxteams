@@ -1,10 +1,12 @@
 {
   "name": "haxteams",
   "version": "1.0.0",
-  "description": "Haxball-like football for MS Teams — create a room, share a link, play in teams",
+  "description": "Haxball-like football for MS Teams — a tab for chats, channels and meetings; rooms by link in the browser",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node test/e2e.mjs",
+    "teams": "node teams/build.js"
   },
   "repository": {
     "type": "git",
@@ -18,5 +20,13 @@
     "url": "https://github.com/Alexandr-Kravchuk/haxteams/issues"
   },
   "homepage": "https://github.com/Alexandr-Kravchuk/haxteams#readme",
-  "dependencies": {}
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
 }

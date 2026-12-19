@@ -24,7 +24,7 @@
     transition: background .15s;
   }
   .overlay button:hover { background: #37a566; }
-  .keys { font-size: 13px; color: #8ea4b8; margin-top: -6px; }
+  .keys { font-size: 13px; color: #8ea4b8; margin-top: -6px; text-align: center; max-width: 86vw; }
   .keys b { color: #cfe3f0; }
   #nameInput {
     font-size: 18px; padding: 10px 16px; border-radius: 10px; border: 1px solid #3a4d61;
@@ -45,7 +45,21 @@
   .team li { padding: 6px 10px; margin: 4px 0; border-radius: 8px; background: #22303f; font-size: 15px; }
   .team li .host { color: #ffd76f; font-size: 11px; }
   .team li .you { color: #6fcf5f; font-size: 11px; }
-  #lobbyStatus { color: #9fb3c8; font-size: 14px; min-height: 18px; }
+  #lobbyStatus { color: #9fb3c8; font-size: 14px; min-height: 18px; text-align: center; max-width: 86vw; }
+  .overlay button.ghost { background: none; border: 1px solid #5a7184; color: #9fb6c6; }
+  .overlay button.ghost:hover { background: rgba(255,255,255,0.06); }
+  .overlay button:disabled { opacity: .55; cursor: default; }
+  .overlay p { max-width: min(480px, 86vw); text-align: center; color: #9fb3c8; margin: 0; line-height: 1.45; }
+  .linkrow { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .linkrow button { min-width: 0; font-size: 15px; padding: 9px 16px; }
+  /* narrow frames (Teams side panel, phones): everything shrinks to fit */
+  @media (max-width: 480px) {
+    .overlay h1 { font-size: 32px; }
+    .overlay button { font-size: 17px; padding: 12px 18px; min-width: min(280px, 86vw); }
+    .teams { gap: 12px; }
+    .team { min-width: 130px; }
+    #nameInput, #joinName { width: min(280px, 80vw); }
+  }
   /* touch controls: floating joystick (left half) + kick zone (right half) */
   #touch { position: fixed; inset: 0; pointer-events: auto; z-index: 5; display: none; touch-action: none; }
   #stick {
@@ -90,6 +104,7 @@
   <h1>Hax<span>Teams</span> ⚽</h1>
   <div class="sub">Pick a mode — and play on a call</div>
   <input id="nameInput" placeholder="Your name" maxlength="16">
+  <button id="btnShared" class="hidden">👥 Join this chat's room</button>
   <button id="btnCreate">🌐 Create game (share a link)</button>
   <button id="btnPvp">👥 1 vs 1 (one keyboard)</button>
   <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (hold = stick, release = shoot) &nbsp;|&nbsp; <b>Red:</b> ← ↑ ↓ → + <b>Enter</b></div>
@@ -97,9 +112,8 @@
   <div class="sub">Or join by code:</div>
   <div style="display:flex;gap:8px;align-items:center">
     <input id="codeInput" placeholder="ABCDE" maxlength="5" style="padding:10px 12px;border-radius:10px;border:1px solid #5a7184;background:#16202b;color:#eaf2f8;width:110px;text-align:center;font-size:16px;text-transform:uppercase">
-    <button id="btnCodeJoin" style="background:#2e8b57">Join</button>
+    <button id="btnCodeJoin" style="background:#2e8b57;min-width:0">Join</button>
   </div>
-  <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (hold = stick the ball, release = shoot)</div>
 </div>
 
 <div id="join" class="overlay hidden">
@@ -113,8 +127,12 @@
 
 <div id="lobby" class="overlay hidden">
   <h1>Hax<span>Teams</span> ⚽</h1>
-  <div class="sub">Invite players with this link:</div>
+  <div class="sub" id="lobbySub">Invite players with this link:</div>
   <div id="lobbyLink"></div>
+  <div class="linkrow">
+    <button id="btnCopy" class="ghost">📋 Copy link</button>
+    <button id="btnCopyTeams" class="ghost hidden">📋 Copy Teams link</button>
+  </div>
   <div class="teams">
     <div class="team blue"><h3>🔵 Blue team</h3><ul id="listBlue"></ul></div>
     <div class="team red"><h3>🔴 Red team</h3><ul id="listRed"></ul></div>
@@ -125,7 +143,34 @@
   <div id="lobbyStatus"></div>
 </div>
 
-<script src="https://unpkg.com/peerjs@1/dist/peerjs.min.js" async></script>
+<!-- MS Teams: tab configuration page (index.html?config=1) -->
+<div id="teamsConfig" class="overlay hidden">
+  <h1>Hax<span>Teams</span> ⚽</h1>
+  <p>Press <b>Save</b> to add the pitch as a tab.</p>
+  <p>Everyone who opens this tab in the same chat, channel or meeting lands in the
+     same room automatically — no links to share.</p>
+</div>
+
+<!-- MS Teams: meeting side panel (too narrow to play — send the pitch to the stage) -->
+<div id="sidepanel" class="overlay hidden">
+  <h1>Hax<span>Teams</span> ⚽</h1>
+  <p>The pitch needs room. Share it to the meeting stage — everyone in the
+     meeting can then join and play.</p>
+  <button id="btnStage">🖥 Share to stage</button>
+  <button id="btnPlayHere" class="ghost">Play in this panel anyway</button>
+  <p id="stageStatus"></p>
+</div>
+
+<!-- MS Teams: meeting stage. Sharing to stage loads the tab for EVERY participant,
+     so nobody is drafted into the match automatically -->
+<div id="stage" class="overlay hidden">
+  <h1>Hax<span>Teams</span> ⚽</h1>
+  <p>A football match for this meeting. Up to 4 vs 4 — join if you want to play.</p>
+  <button id="btnStageJoin">⚽ Join the match</button>
+</div>
+
+<!-- PeerJS 1.5.5 (MIT), vendored: no CDN between the players and the match -->
+<script id="peerjsLib" src="lib/peerjs.min.js" async></script>
 <script>
 "use strict";
 // ============================================================
@@ -162,6 +207,7 @@ const E_WALL_BALL = 0.5, E_WALL_PLAYER = 0.25;
 const E_NET = 0.05, E_PLAYER_BALL = 0.25, E_PLAYER_PLAYER = 0.25, E_POST = 0.25;
 const KICK_POWER = 5;             // kickStrength = 5
 const KICK_REACH = PR + BR + 8;
+const TAP_TTL_MS = 300;           // a tap made out of reach waits this long for the ball, then dies
 const MATCH_TIME = 300;           // 5-minute match
 const FIXED_DT = 1000 / 60;
 
@@ -201,17 +247,147 @@ const ICE = { iceServers: [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
   { urls: "stun:stun2.l.google.com:19302" },
-  // free public TURN relays — the safety net for strict NATs/VPNs
-  { urls: "turn:numb.viagenie.ca:3478", username: "numb", credential: "mu7Z3vRuKHPeakvH" },
-  { urls: "turn:numb.viagenie.ca:3478?transport=tcp", username: "numb", credential: "mu7Z3vRuKHPeakvH" },
-  { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelay", credential: "openrelay" },
+  // PeerJS's own TURN relays (its defaults; passing `config` replaces them, so
+  // they are repeated here). Free TURN comes and goes — for networks where
+  // WebRTC cannot connect at all, deploy server.js and use its relay instead.
+  { urls: ["turn:eu-0.turn.peerjs.com:3478", "turn:us-0.turn.peerjs.com:3478"],
+    username: "peerjs", credential: "peerjsp" },
 ] };
+
+// --- page config ---
+const QS = new URLSearchParams(location.search);
+// MS Teams: the app id and the personal tab's entityId from teams/manifest.json
+// (used only to build "open in Teams" deep links to a room)
+const TEAMS_APP_ID = "b565ae55-6bc3-4a0c-b8a5-45d2ae1b317b";
+const TEAMS_ENTITY_ID = "play";
+const TEAMS_SDK = "https://res.cdn.office.net/teams-js/2.60.0/js/MicrosoftTeams.min.js";
+const TEAMS_SDK_SRI = "sha384-oM1pbPWSxyAWgEVI9GzHDR2xzdMMehbAdsl9cH5emcTxX9Qr/kE4IS/Ld5IdcLmy";
+let teams = null;        // the TeamsJS namespace once app.initialize() succeeded
+let teamsRoom = null;    // room code derived from the Teams chat / channel / meeting
+// Fallback transport: a WebSocket relay (server.js). Three ways to turn it on:
+//   1. the page is served by server.js itself (auto-detected via /relay-info);
+//   2. RELAY_URL below is set to the wss:// address of a deployed server.js;
+//   3. the page is opened with ?relay=wss://host/relay  (?relay=off forces P2P).
+const RELAY_URL = "";
+let relayUrl = null;
+const relayReady = (async () => {
+  const q = QS.get("relay");
+  if (q === "off") return;
+  if (q && /^wss?:\/\//i.test(q)) { relayUrl = q; return; }
+  if (RELAY_URL) { relayUrl = RELAY_URL; return; }
+  if (!/^https?:$/.test(location.protocol)) return;
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 1500);
+    const r = await fetch(new URL("relay-info", location.href), { cache: "no-store", signal: ctl.signal });
+    clearTimeout(timer);
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j && j.relay === true) {
+      const u = new URL("relay", location.href);
+      u.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      u.search = ""; u.hash = "";
+      relayUrl = u.href;
+    }
+  } catch { /* static hosting: no relay next to the page, stay peer-to-peer */ }
+})();
+
+// PeerJS loads async; a room opened at boot (Teams tab, invite link) must
+// wait for it instead of reporting "PeerJS failed" a few milliseconds early
+const peerLibReady = new Promise(res => {
+  if (typeof Peer !== "undefined") { res(); return; }
+  const el = document.getElementById("peerjsLib");
+  el.addEventListener("load", res);
+  el.addEventListener("error", res);   // newPeer() reports the failure
+});
+const transportReady = () => relayReady.then(() => relayUrl ? null : peerLibReady);
+
+// The relay speaks the same tiny subset of the PeerJS API the game uses
+// (peer: open/error/connection, connect(), destroy(); conn: open/data/close,
+// send()), so the room logic does not care which transport carries it.
+class Emitter {
+  constructor() { this.h = {}; }
+  on(ev, fn) { (this.h[ev] = this.h[ev] || []).push(fn); }
+  emit(ev, arg) { for (const fn of (this.h[ev] || []).slice()) fn(arg); }
+}
+class RelayConn extends Emitter {
+  constructor(peer, cid) { super(); this.peer = peer; this.cid = cid; this.open = false; }
+  send(m) {
+    const ws = this.peer.ws;
+    if (!this.open || ws.readyState !== 1) return;
+    // snapshots are disposable: never queue them behind a congested socket
+    if (m && m.t === "st" && ws.bufferedAmount > 128 * 1024) return;
+    ws.send(JSON.stringify(this.cid === null ? { t: "d", m } : { t: "d", cid: this.cid, m }));
+  }
+  shut() { if (this.dead) return; this.open = false; this.dead = true; this.emit("close"); }
+}
+class RelayPeer extends Emitter {
+  constructor(url, hostId) {
+    super();
+    this.destroyed = false; this.hostId = hostId || null; this.ready = false;
+    this.conns = new Map();   // host: cid -> conn
+    this.conn = null;         // guest: the one connection to the host
+    let ws;
+    try { ws = new WebSocket(url); }
+    catch { this.ws = { readyState: 3, close() {} }; setTimeout(() => this.emit("error", { type: "network" }), 0); return; }
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.hostId) ws.send(JSON.stringify({ t: "host", room: this.hostId }));
+      else { this.ready = true; this.emit("open"); }
+    };
+    ws.onmessage = e => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (!m || this.destroyed) return;
+      if (m.t === "open") {
+        if (this.hostId) { this.ready = true; this.emit("open"); }
+        else if (this.conn) { this.conn.open = true; this.conn.emit("open"); }
+      } else if (m.t === "err") {
+        this.emit("error", { type: m.type });
+      } else if (m.t === "conn") {
+        const c = new RelayConn(this, m.cid);
+        c.open = true;
+        this.conns.set(m.cid, c);
+        this.emit("connection", c);
+      } else if (m.t === "d") {
+        const c = this.hostId ? this.conns.get(m.cid) : this.conn;
+        if (c) c.emit("data", m.m);
+      } else if (m.t === "close") {
+        const c = this.conns.get(m.cid);
+        if (c) { this.conns.delete(m.cid); c.shut(); }
+      }
+    };
+    ws.onclose = () => {
+      if (this.destroyed) return;
+      const wasReady = this.ready;
+      this.ready = false;
+      if (this.conn) this.conn.shut();
+      // host: the room lived on that socket — it is gone; never opened: no server
+      if (this.hostId || !this.conn) this.emit("error", { type: wasReady ? "relay-lost" : "network" });
+    };
+    ws.onerror = () => {};
+  }
+  connect(id) {
+    this.conn = new RelayConn(this, null);
+    // "hax" + code, same id the peer-to-peer mode uses for the host
+    this.ws.send(JSON.stringify({ t: "join", room: id }));
+    return this.conn;
+  }
+  reconnect() {}
+  destroy() { this.destroyed = true; try { this.ws.close(); } catch { /* already closed */ } }
+}
+
 const CONNECT_TIMEOUT_MS = 10000;
 let peer = null, myId = null, roster = [], isHost = false, connTimer = 0;
 let tearingDown = false, lastSnapAt = 0, watchdogShown = false;
 let hostConn = null;    // client side: the connection to the host
 let roomMeta = [];      // host side: [{id, name, team, conn}] (host = id 0, conn null)
 let nextId = 1;
+let roomCode = null;    // the room this tab is in (or trying to reach)
+// Shared room: a room whose code everybody derives from the same place (the
+// Teams chat / channel / meeting). Nobody "creates" it: the first to arrive
+// hosts, the rest join, and when the host leaves somebody else takes over.
+let sharedRoom = null, sharedRetry = 0, sharedTimer = 0;
 
 function makePlayer(id, name, team, local) {
   return {
@@ -436,11 +612,12 @@ addEventListener("blur", () => {
   sendCancel(players.some(p => p.local && !p.bot && holdsKick(p)), me);   // send NOW
 });
 document.addEventListener("visibilitychange", () => {
-  // a backgrounded tab throttles rAF: pause the match clock while hidden
-  if (document.hidden) hiddenAt = performance.now();
-  else if (hiddenAt) {
-    matchEndsAt += performance.now() - hiddenAt;
-    hiddenAt = 0;
+  // Offline modes pause while the tab is hidden (rAF stops, so does the match
+  // clock). An online match never pauses: a hidden host keeps simulating on
+  // the worker tick below, or the game would freeze for everybody.
+  if (document.hidden) { hiddenAt = mode === "online" ? 0 : performance.now(); }
+  else {
+    if (hiddenAt) { matchEndsAt += performance.now() - hiddenAt; hiddenAt = 0; }
     last = performance.now(); acc = 0;   // no catch-up stampede after unfreezing
   }
 });
@@ -472,7 +649,7 @@ function beep(freq, dur, vol = 0.12, type = "square") {
 
 // --- UI helpers ---
 function show(id) {
-  for (const el of ["menu", "lobby", "join", "hostleft"]) document.getElementById(el).classList.add("hidden");
+  for (const el of ["menu", "lobby", "join", "hostleft", "sidepanel", "teamsConfig", "stage"]) document.getElementById(el).classList.add("hidden");
   if (id) document.getElementById(id).classList.remove("hidden");
 }
 function myName() {
@@ -540,7 +717,8 @@ function startLocal(m) {
 function initAudio() { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); }
 
 // --- online: create / join (peer-to-peer) ---
-document.getElementById("btnCreate").onclick = () => createGame();
+document.getElementById("btnCreate").onclick = () => { initAudio(); createGame(); };
+document.getElementById("btnShared").onclick = () => { initAudio(); if (teamsRoom) joinShared(teamsRoom); };
 document.getElementById("btnSwitch").onclick = () => {
   if (isHost) {
     const me = roomMeta.find(p => p.id === myId);
@@ -558,23 +736,30 @@ document.getElementById("btnSwitch").onclick = () => {
 };
 document.getElementById("btnStart").onclick = () => { if (isHost) hostStart(); };
 
-function createGame() {
-  if (peer) peer.destroy();
+function createGame(sharedCode) { transportReady().then(() => createGameNow(sharedCode)); }
+function createGameNow(sharedCode) {
+  leaveSession();   // one room per tab: drop whatever the previous one left
   mode = "online";
   isHost = true;
+  myId = null;
+  sharedRoom = sharedCode || null;
   setStartButton();   // reflect the role before the first roster packet
-  const code = genRoomId();
-  location.hash = "room=" + code;
+  const code = sharedCode || genRoomId();
+  roomCode = code;
+  if (!sharedCode) location.hash = "room=" + code;
   show("lobby");
   setLobbyLink(code);
-  setStatus("Creating room…");
+  setStatus(sharedCode ? "Joining the room…" : "Creating room…");
   document.getElementById("btnStart").disabled = true;   // no empty room yet
   roster = []; renderLobby();   // no stale lineup from the previous room
-  peer = newPeer("hax" + code);
-  if (!peer) return;   // CDN unreachable: status already says so
+  const me = peer = newPeer("hax" + code);
+  if (!peer) return;   // PeerJS did not load: status already says so
   peer.on("open", () => {
+    if (peer !== me) return;
     clearTimeout(connTimer);
-    if (roomMeta.length) return;   // broker reconnect must not wipe the room
+    if (roomMeta.length) { setStatus(""); return; }   // broker reconnect must not wipe the room
+    sharedRetry = 0;
+    nextId = 1;
     roomMeta = [{ id: 0, name: myName(), team: "blue", conn: null }];
     myId = 0;
     roster = roomMeta.map(pub);
@@ -583,33 +768,38 @@ function createGame() {
     document.getElementById("btnStart").disabled = false;
     setStatus("");
   });
-  peer.on("error", e => peerError(e));
-  peer.on("disconnected", () => { if (!peer.destroyed && !tearingDown) peer.reconnect(); });
+  peer.on("error", e => { if (peer === me) peerError(e); });
+  peer.on("disconnected", () => { if (peer === me && !me.destroyed && !tearingDown) me.reconnect(); });
   peer.on("connection", conn => {
     conn.on("data", m => hostOnData(conn, m));
-    conn.on("error", e => setStatus("⚠ Connection error: " + e.type));
-    conn.on("close", () => {
-      const gone = roomMeta.find(p => p.conn === conn);
-      roomMeta = roomMeta.filter(p => p.conn !== conn);
-      if (gone) {
-        players = players.filter(p => p.id !== gone.id);
-        remoteInputs.delete(gone.id);
-        if (ball.owner === gone.id) ball.owner = null;
-      }
-      broadcastRoster();
-    });
+    conn.on("error", e => console.warn("guest connection error:", e && e.type));
+    conn.on("close", () => { if (peer === me) dropGuest(conn); });
   });
-  // if the broker never answers, say so instead of spinning forever
+  // if the signalling server never answers, say so instead of spinning forever
   connTimer = setTimeout(() => {
-    if (!roomMeta.length) setStatus("⚠ Still connecting… the broker (0.peerjs.com) may be blocked by your network/VPN. Try again.");
+    if (peer === me && !roomMeta.length)
+      setStatus(relayUrl ? "⚠ Still connecting… the game server does not answer."
+                         : "⚠ Still connecting… the broker (0.peerjs.com) may be blocked by your network/VPN. Try again.");
   }, CONNECT_TIMEOUT_MS);
+}
+// a guest is gone (channel closed, said bye, or went silent)
+function dropGuest(conn) {
+  const gone = roomMeta.find(p => p.conn === conn);
+  if (!gone) return;
+  roomMeta = roomMeta.filter(p => p.conn !== conn);
+  players = players.filter(p => p.id !== gone.id);
+  remoteInputs.delete(gone.id);
+  if (ball.owner === gone.id) ball.owner = null;
+  broadcastRoster();
+  try { conn.close && conn.close(); } catch { /* already closed */ }
 }
 function pub(p) { return { id: p.id, name: p.name, team: p.team, host: p.id === 0 }; }
 
-// Peer comes from a CDN; if it never loaded, say so instead of hanging
+// one transport per page: the relay when there is one, WebRTC otherwise
 function newPeer(id) {
+  if (relayUrl) return new RelayPeer(relayUrl, id);
   if (typeof Peer === "undefined") {
-    setStatus("⚠ PeerJS is still loading or failed — check your connection and try again.");
+    setStatus("⚠ The network library (PeerJS) failed to load — reload the page.");
     return null;
   }
   return id ? new Peer(id, { config: ICE }) : new Peer({ config: ICE });
@@ -633,21 +823,62 @@ function genRoomId() {
   for (let i = 0; i < 5; i++) s += abc[Math.floor(Math.random() * abc.length)];
   return s;
 }
-function setLobbyLink(code) {
-  document.getElementById("lobbyLink").innerHTML =
-    escapeHtml(location.origin + location.pathname + "#room=" + code) +
-    '<br><span style="font-size:14px;opacity:.85">room code: ' + code + "</span>";
+// the link carries the relay choice (both sides must use the same transport)
+// but not ?teams=1: a shared link opens in a plain browser
+function roomUrl(code) {
+  const q = QS.get("relay");
+  return location.origin + location.pathname + (q ? "?relay=" + encodeURIComponent(q) : "") + "#room=" + code;
 }
+function teamsRoomUrl(code) {
+  return "https://teams.microsoft.com/l/entity/" + TEAMS_APP_ID + "/" + TEAMS_ENTITY_ID +
+    "?context=" + encodeURIComponent(JSON.stringify({ subEntityId: code }));
+}
+function setLobbyLink(code) {
+  const shared = sharedRoom === code;
+  document.getElementById("lobbySub").textContent = shared
+    ? "This chat's room"
+    : "Invite players with this link:";
+  document.getElementById("lobbyLink").innerHTML = shared
+    ? "Everyone who opens the HaxTeams tab here joins this room automatically."
+    : escapeHtml(roomUrl(code)) +
+      '<br><span style="font-size:14px;opacity:.85">room code: ' + escapeHtml(code) + "</span>";
+  document.getElementById("btnCopy").classList.toggle("hidden", shared);
+  document.getElementById("btnCopyTeams").classList.toggle("hidden", shared || !teams);
+}
+function copyText(text, btn) {
+  const done = ok => {
+    const old = btn.textContent;
+    btn.textContent = ok ? "✅ Copied" : "⚠ Select the link and copy it";
+    setTimeout(() => { btn.textContent = old; }, 1800);
+  };
+  const fallback = () => {
+    // iframes (Teams) may deny the async clipboard: fall back to execCommand
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove(); done(ok);
+    } catch { done(false); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => done(true), fallback);
+  else fallback();
+}
+document.getElementById("btnCopy").onclick = e => { if (roomCode) copyText(roomUrl(roomCode), e.currentTarget); };
+document.getElementById("btnCopyTeams").onclick = e => { if (roomCode) copyText(teamsRoomUrl(roomCode), e.currentTarget); };
 
 function hostOnData(conn, m) {
   if (!m || typeof m.t !== "string") return;
   const entry = roomMeta.find(p => p.conn === conn);
+  if (entry) entry.seen = performance.now();
+  if (m.t === "bye") { dropGuest(conn); return; }
+  if (m.t === "ping") return;
   if (m.t === "join" && !entry) {
     if (roomMeta.length >= 8) { conn.send({ t: "full" }); return; }
     const counts = { blue: 0, red: 0 };
     roomMeta.forEach(p => counts[p.team]++);
     const team = counts.blue <= counts.red ? "blue" : "red";
-    const me = { id: nextId++, name: String(m.name || "Player").slice(0, 16), team, conn };
+    const me = { id: nextId++, name: String(m.name || "Player").slice(0, 16), team, conn, seen: performance.now() };
     roomMeta.push(me);
     conn.send({ t: "joined", id: me.id, team });
     // joining mid-match must still put a disc on the pitch, on their own half
@@ -707,61 +938,167 @@ function hostOnData(conn, m) {
   }
 }
 
-function connect(roomId, name) {
-  if (peer) peer.destroy();
+function connect(roomId, name, shared) { transportReady().then(() => connectNow(roomId, name, shared)); }
+function connectNow(roomId, name, shared) {
+  leaveSession();   // one room per tab
   mode = "online";
   isHost = false;
+  myId = null;
+  sharedRoom = shared ? roomId : null;
+  roomCode = roomId;
   setStartButton();   // reflect the role before the first roster packet
   show("lobby");
   setLobbyLink(roomId);
   setStatus("Connecting…");
   roster = []; renderLobby();   // no stale lineup from the previous room
-  peer = newPeer(null);
-  if (!peer) return;   // CDN unreachable: status already says so
+  const me = peer = newPeer(null);
+  if (!peer) return;   // PeerJS did not load: status already says so
   peer.on("open", () => {
+    if (peer !== me) return;
     if (hostConn && hostConn.open) return;   // broker reconnect: keep the live channel
-    hostConn = peer.connect("hax" + roomId, { reliable: true });
-    hostConn.on("open", () => { setStatus(""); hostConn.send({ t: "join", name: name || myName() }); });
-    hostConn.on("data", onNet);
-    hostConn.on("close", () => {
-      if (state !== "menu") {
-        // mid-match the host vanished: say so instead of freezing on the last frame
-        document.querySelector("#hostleft h1").textContent = "The host left";
-        leaveSession(); show("hostleft");
-        watchdogShown = false;   // this overlay is not the watchdog's to hide
-        return;
-      }
-      // died in the lobby: say so there instead of freezing silently
-      setStatus("⚠ Host left the game — use Back to menu.");
-    });
+    const hc = hostConn = peer.connect("hax" + roomId, { reliable: true });
+    hc.on("open", () => { if (peer !== me) return; lastHostAt = performance.now(); setStatus(""); hc.send({ t: "join", name: name || myName() }); });
+    hc.on("data", m => { if (peer === me) onNet(m); });
+    hc.on("close", () => { if (peer === me) hostGone(); });
   });
-  peer.on("error", e => peerError(e));
-  peer.on("disconnected", () => { if (!peer.destroyed && !tearingDown) peer.reconnect(); });
+  peer.on("error", e => { if (peer === me) peerError(e); });
+  peer.on("disconnected", () => { if (peer === me && !me.destroyed && !tearingDown) me.reconnect(); });
   // if we never reach the host, say so instead of spinning forever
   connTimer = setTimeout(() => {
-    if (!hostConn || !hostConn.open)
-      setStatus("⚠ Still connecting… your network may block the broker or WebRTC. Use Back to menu and try again.");
+    if (peer !== me || (hostConn && hostConn.open)) return;
+    if (sharedRoom) { retryShared(); return; }
+    setStatus(relayUrl ? "⚠ Still connecting… the game server does not answer. Use Back to menu and try again."
+                       : "⚠ Still connecting… your network may block the broker or WebRTC. Use Back to menu and try again.");
   }, CONNECT_TIMEOUT_MS);
 }
 
+// the host is gone (channel closed, said bye, or went silent)
+function hostGone() {
+  if (isHost || !hostConn) return;
+  if (sharedRoom) { hostLostShared(); return; }   // somebody takes the room over
+  if (state !== "menu") {
+    // mid-match the host vanished: say so instead of freezing on the last frame
+    document.querySelector("#hostleft h1").textContent = "The host left";
+    leaveSession(); show("hostleft");
+    watchdogShown = false;   // this overlay is not the watchdog's to hide
+    return;
+  }
+  // died in the lobby: say so there instead of freezing silently
+  hostConn = null;
+  setStatus("⚠ Host left the game — use Back to menu.");
+}
+
+// Liveness. A WebRTC data channel notices a closed tab only after the ICE
+// timeout (tens of seconds) — far too slow for a ghost disc on the pitch or a
+// headless room. So both sides ping once a second, say "bye" when the page
+// goes away, and treat a long silence as a departure.
+const SILENCE_MS = 6000;
+let lastHostAt = 0;
+function liveness() {
+  const now = performance.now();
+  if (isHost) {
+    for (const p of roomMeta.slice()) {
+      if (!p.conn) continue;
+      if (now - p.seen > SILENCE_MS) dropGuest(p.conn);
+      else if (p.conn.open) p.conn.send({ t: "ping" });
+    }
+  } else if (hostConn && hostConn.open) {
+    hostConn.send({ t: "ping" });
+    if (now - lastHostAt > SILENCE_MS) hostGone();
+  }
+}
+addEventListener("pagehide", () => {
+  try {
+    if (isHost) { for (const p of roomMeta) if (p.conn && p.conn.open) p.conn.send({ t: "bye" }); }
+    else if (hostConn && hostConn.open) hostConn.send({ t: "bye" });
+  } catch { /* best effort */ }
+});
+
+// --- shared rooms (Teams chat / channel / meeting) ---
+// Claim the room id; if it is taken, the room exists — join it instead.
+function joinShared(code) {
+  clearTimeout(sharedTimer);
+  sharedRetry = 0;
+  createGame(code);
+}
+function retryShared() {
+  const c = sharedRoom;
+  if (!c) return;
+  clearTimeout(sharedTimer);
+  if (++sharedRetry > 8) {
+    setStatus("⚠ Couldn't reach the room. Check your network, then go back to the menu and join again.");
+    return;
+  }
+  // a random delay: when the host leaves, the guests must not all claim at once
+  sharedTimer = setTimeout(() => { if (sharedRoom === c) createGame(c); }, 300 + Math.random() * 1200);
+}
+function hostLostShared() {
+  const c = sharedRoom;
+  leaveSession();
+  state = "menu";
+  sharedRoom = c; roomCode = c;
+  show("lobby");
+  setLobbyLink(c);
+  roster = []; renderLobby();
+  setStatus("The host left — picking a new one…");
+  retryShared();
+}
+
 function peerError(e) {
-  if (e.type === "unavailable-id") setStatus("⚠ Room code taken — press Create again.");
-  else if (e.type === "peer-unavailable") setStatus("⚠ Room not found — check the link (or the host hasn't started yet).");
-  else if (e.type === "network" || e.type === "server-error" || e.type === "ssl-unavailable" || e.type === "socket-error" || e.type === "socket-closed")
-    setStatus("⚠ Can't reach the broker (0.peerjs.com). Check your network/VPN and try again.");
-  else if (e.type === "browser-incompatible") setStatus("⚠ This browser doesn't support WebRTC.");
-  else setStatus("⚠ " + e.type + (e.message ? ": " + e.message : ""));
+  const t = e && e.type;
+  const inRoom = isHost ? roomMeta.length > 0 : !!(hostConn && hostConn.open);
+  if (t === "unavailable-id") {
+    // shared room: the id is taken = the room exists → join it.
+    // random room: the code collided with somebody else's → roll another.
+    if (sharedRoom) { const c = sharedRoom; connect(c, myName(), true); }
+    else createGame();
+  } else if (t === "peer-unavailable") {
+    if (inRoom) return;
+    if (sharedRoom) retryShared();   // the host just left: claim the room
+    else setStatus("⚠ Room not found — check the link (or the host hasn't started yet).");
+  } else if (t === "relay-lost") {
+    // the host's relay socket died: the room went with it
+    const c = sharedRoom, wasPlaying = state !== "menu";
+    if (c) { hostLostShared(); return; }
+    leaveSession();
+    state = "menu";
+    if (wasPlaying) { document.querySelector("#hostleft h1").textContent = "Connection lost"; show("hostleft"); }
+    else { show("lobby"); setStatus("⚠ Lost the game server — the room is closed. Go back to the menu and create a new one."); }
+  } else if (t === "network" || t === "server-error" || t === "ssl-unavailable" || t === "socket-error" || t === "socket-closed" || t === "disconnected") {
+    // Once a guest is in, the data channel does not need the broker any more:
+    // a dropped broker socket is not the player's problem (the screenshot bug).
+    if (!isHost && inRoom) { console.warn("signalling:", t); return; }
+    if (isHost && inRoom) {
+      setStatus("⚠ Signalling server unreachable — new players can't join until it is back. The match goes on.");
+      return;
+    }
+    setStatus(relayUrl ? "⚠ Can't reach the game server. Check your network and try again."
+                       : "⚠ Can't reach the broker (0.peerjs.com). Check your network/VPN and try again.");
+    if (sharedRoom) retryShared();
+  } else if (t === "room-full") setStatus("Room is full.");
+  else if (t === "browser-incompatible") setStatus("⚠ This browser doesn't support WebRTC.");
+  else if (!inRoom) setStatus("⚠ " + t + (e && e.message ? ": " + e.message : ""));
+  else console.warn("peer error:", t);
 }
 
 function onNet(m) {
   if (!m || typeof m.t !== "string") return;
+  lastHostAt = performance.now();
+  if (m.t === "ping") return;
+  if (m.t === "bye") { hostGone(); return; }
   if (m.t === "joined") {
     myId = m.id;
+    sharedRetry = 0;
     clearTimeout(connTimer);
     setStartButton();
     setStatus("");
   } else if (m.t === "full") {
-    setStatus("Room is full (8 players).");
+    // a final answer: stop the liveness watch and the shared-room retries, or
+    // the silence that follows reads as "host left" and loops into a re-claim
+    clearTimeout(connTimer);
+    clearTimeout(sharedTimer);
+    hostConn = null;
+    setStatus("Room is full (8 players) — wait for a free spot, then join again from the menu.");
   } else if (m.t === "roster") {
     if (!Array.isArray(m.players)) return;
     roster = m.players.filter(r => r && typeof r === "object" &&
@@ -826,10 +1163,14 @@ function rehome(pl, team) {
 function leaveSession() {
   tearingDown = true;
   clearTimeout(connTimer);
+  clearTimeout(sharedTimer);
+  sharedRoom = null; roomCode = null;
   resetTouch();
   if (peer) { peer.destroy(); peer = null; }
   tearingDown = false;
   hostConn = null;
+  isHost = false;
+  myId = null;
   roomMeta = [];
   players = [];   // stale discs would keep old ids and a stale local flag
   remoteInputs.clear();
@@ -1031,13 +1372,17 @@ function movePlayer(pl, ix, iy, kickHeld) {
   // carrying, an orphan rel dies at once. Shots are bounded per tick.
   let guard = 4;
   const rest = [];
+  const now = performance.now();
   for (const ev of pl.evQueue) {
     const dir = ev.dir || pl.facing;
+    if (!ev.at) ev.at = now;   // stamped on the tick that first sees it
     if (ev.t === "tap") {
       if (!pl.carrying) {
-        // out of reach or owned by another: the tap waits, costs nothing
+        // out of reach or owned by another: the tap waits, costs nothing —
+        // but only briefly: a tap in the open must not fire a shot seconds
+        // later, when the player happens to walk into the ball
         if (dist >= KICK_REACH + 4 || !(ball.owner === null || ball.owner === pl.id)) {
-          rest.push(ev);
+          if (now - ev.at < TAP_TTL_MS) rest.push(ev);
           continue;
         }
         if (guard-- <= 0) { rest.push(ev); continue; }   // guard BEFORE the grab
@@ -1486,8 +1831,8 @@ function drawDisc(pos, r, fill, stroke, lw, facing, label) {
 
 // --- main loop ---
 let acc = 0, last = performance.now();
-function frame(t) {
-  acc += Math.min(t - last, 120);
+function tick(t) {
+  acc += Math.max(0, Math.min(t - last, 120));
   last = t;
   while (acc >= FIXED_DT) {
     // send my input every frame while playing
@@ -1518,21 +1863,181 @@ function frame(t) {
       }
     }
   }
+}
+function frame(t) {
+  tick(t);
   draw();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
-// --- auto-join from hash: ask for a name first, then connect ---
-let pendingRoom = null;
-(function checkHash() {
-  const m = location.hash.match(/room=([A-Za-z0-9]+)/);
-  if (m) {
-    pendingRoom = m[1].toUpperCase();
-    document.getElementById("joinName").value = store.get("haxteams-name") || "";
-    show("join");
-    setTimeout(() => document.getElementById("joinName").focus(), 50);
+// requestAnimationFrame stops in a hidden tab (another Teams tab, a minimised
+// window). The host IS the game server, so while hidden the simulation runs
+// off a worker timer instead — worker timers are not throttled like page ones.
+// The same timer drives the once-a-second liveness pings.
+try {
+  const ticker = new Worker(URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 16);"], { type: "text/javascript" })));
+  let n = 0;
+  ticker.onmessage = () => {
+    // document.hidden is not the whole story: an offscreen or unrendered
+    // iframe stops rAF while still reporting "visible" — so go by the clock
+    if (mode === "online" && (document.hidden || performance.now() - last > 100)) tick(performance.now());
+    if (++n % 60 === 0) liveness();
+  };
+} catch {
+  // no workers here: the game pauses while hidden, as before
+  setInterval(liveness, 1000);
+}
+
+// ============================================================
+// MS Teams integration (runs only when the page is opened with ?teams=1 —
+// the URL the app manifest uses — or as the tab config page, ?config=1).
+// In a plain browser none of this loads.
+// ============================================================
+function loadScript(src, integrity) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = src;
+    if (integrity) { el.integrity = integrity; el.crossOrigin = "anonymous"; }
+    el.onload = resolve;
+    el.onerror = () => reject(new Error("failed to load " + src));
+    document.head.appendChild(el);
+  });
+}
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+}
+// a stable room code out of a Teams chat / channel / meeting id: every member
+// computes the same one, so nobody has to share a link
+function roomFromKey(key) {
+  const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 + c, 0x85ebca6b) >>> 0;
+    h2 = (h2 ^ (h2 >>> 13)) >>> 0;
   }
+  let s = "T";
+  for (let i = 0; i < 5; i++) { s += abc[h1 % abc.length]; h1 = Math.floor(h1 / abc.length); }
+  for (let i = 0; i < 4; i++) { s += abc[h2 % abc.length]; h2 = Math.floor(h2 / abc.length); }
+  return s;
+}
+function contentUrl() {
+  // the tab URL Teams should load: this page + ?teams=1 (+ the relay choice)
+  const q = QS.get("relay");
+  return location.origin + location.pathname + "?teams=1" + (q ? "&relay=" + encodeURIComponent(q) : "");
+}
+
+async function bootTeams() {
+  if (!window.microsoftTeams) await loadScript(TEAMS_SDK, TEAMS_SDK_SRI);
+  const T = window.microsoftTeams;
+  await withTimeout(T.app.initialize(), 5000);
+  const ctx = await withTimeout(T.app.getContext(), 5000);
+  teams = T;
+  try { T.app.notifySuccess(); } catch { /* optional */ }
+
+  // --- tab configuration page: nothing to choose, just confirm ---
+  if (QS.has("config")) {
+    show(null);
+    document.getElementById("teamsConfig").classList.remove("hidden");
+    T.pages.config.registerOnSaveHandler(ev => {
+      T.pages.config.setConfig({
+        suggestedDisplayName: "HaxTeams",
+        entityId: "haxteams-room",
+        contentUrl: contentUrl(),
+        websiteUrl: location.origin + location.pathname,
+      }).then(() => ev.notifySuccess(), err => ev.notifyFailure(String(err)));
+    });
+    T.pages.config.setValidityState(true);
+    return true;
+  }
+
+  // --- who is playing: the Teams name, unless the player already chose one ---
+  if (!store.get("haxteams-name")) {
+    const u = ctx.user || {};
+    const nm = String(u.displayName || (u.userPrincipalName || u.loginHint || "").split("@")[0] || "").trim().slice(0, 16);
+    if (nm) {
+      document.getElementById("nameInput").value = nm;
+      document.getElementById("joinName").value = nm;
+    }
+  }
+
+  // --- a link to a specific room (teamsRoomUrl) lands here as subPageId ---
+  const sub = ctx.page && ctx.page.subPageId;
+  if (sub && /^[A-Za-z0-9]{3,12}$/.test(sub)) { openJoinScreen(sub.toUpperCase()); return true; }
+
+  // --- chat / channel / meeting: one shared room for everybody there ---
+  const key = (ctx.meeting && ctx.meeting.id) || (ctx.chat && ctx.chat.id) || (ctx.channel && ctx.channel.id);
+  if (!key) return false;   // personal tab: the ordinary menu
+  teamsRoom = roomFromKey(String(key));
+  document.getElementById("btnShared").classList.remove("hidden");
+  if (ctx.page && ctx.page.frameContext === "sidePanel") {
+    // 320 px wide: offer the stage instead of a postage-stamp pitch
+    show("sidepanel");
+    const status = document.getElementById("stageStatus");
+    document.getElementById("btnStage").onclick = () => {
+      status.textContent = "";
+      try {
+        T.meeting.shareAppContentToStage((err) => {
+          status.textContent = err
+            ? "⚠ Couldn't share to stage" + (err.message ? ": " + err.message : "") + ". Only presenters can share, and the meeting must be running."
+            : "✅ On stage — click the pitch there and play.";
+        }, contentUrl());
+      } catch (e) { status.textContent = "⚠ Sharing to stage isn't available here."; }
+    };
+    document.getElementById("btnPlayHere").onclick = () => { initAudio(); joinShared(teamsRoom); };
+    return true;
+  }
+  // the SDK took a moment to load: do not yank a player out of a match they
+  // already started from the menu
+  if (state !== "menu" || peer) return true;
+  if (ctx.page && ctx.page.frameContext === "meetingStage") {
+    // the stage opens for the whole meeting: playing is opt-in (and the click
+    // gives the frame keyboard focus and unlocks audio)
+    show("stage");
+    document.getElementById("btnStageJoin").onclick = () => { initAudio(); joinShared(teamsRoom); };
+    return true;
+  }
+  joinShared(teamsRoom);
+  return true;
+}
+
+function openJoinScreen(code) {
+  pendingRoom = code;
+  document.getElementById("joinName").value =
+    document.getElementById("nameInput").value || store.get("haxteams-name") || "";
+  show("join");
+  setTimeout(() => document.getElementById("joinName").focus(), 50);
+}
+
+// --- boot: Teams first (when asked for), then auto-join from the hash ---
+let pendingRoom = null;
+(async function boot() {
+  // ?sharedroom=KEY imitates a Teams chat room in a plain browser (testing)
+  const fake = QS.get("sharedroom");
+  if (fake) {
+    teamsRoom = roomFromKey(fake);
+    document.getElementById("btnShared").classList.remove("hidden");
+    if (!store.get("haxteams-name")) document.getElementById("nameInput").value = QS.get("name") || "";
+    joinShared(teamsRoom);
+    return;
+  }
+  if (QS.has("teams") || QS.has("config")) {
+    try { if (await bootTeams()) return; }
+    catch (e) {
+      // not inside Teams after all (or the SDK is blocked): play as a web page
+      console.warn("Teams SDK unavailable:", e && e.message);
+      if (QS.has("config")) {
+        show(null);
+        document.getElementById("teamsConfig").classList.remove("hidden");
+        document.querySelector("#teamsConfig p").textContent = "This page configures the HaxTeams tab — open it from Microsoft Teams.";
+        return;
+      }
+    }
+  }
+  const m = location.hash.match(/room=([A-Za-z0-9]+)/);
+  if (m) openJoinScreen(m[1].toUpperCase());
 })();
 </script>
 </body>
