@@ -84,7 +84,7 @@
   <p>The room is gone — this match is over.</p>
   <button id="btnHostBack">← Back to menu</button>
 </div>
-<button id="btnMenu" style="position:fixed;top:10px;right:10px;z-index:5;display:none;background:rgba(16,24,32,.72);color:#eaf2f8;border:1px solid #5a7184;border-radius:8px;padding:6px 12px;font-size:14px">⏏ Menu</button>
+<button id="btnMenu" style="position:fixed;top:10px;right:10px;z-index:11;display:none;background:rgba(16,24,32,.72);color:#eaf2f8;border:1px solid #5a7184;border-radius:8px;padding:6px 12px;font-size:14px">⏏ Menu</button>
 
 <div id="menu" class="overlay">
   <h1>Hax<span>Teams</span> ⚽</h1>
@@ -165,7 +165,7 @@ const TEAM_STROKE = { blue: "#05587a", red: "#9c3f30" };
 
 // --- state ---
 let mode = null;            // 'pvp' | 'bot' | 'online'
-let state = "menu";         // menu | lobby | play | goal
+let state = "menu";         // menu | play | goal | fulltime (lobby/join are overlays)
 let players = [];           // {id, name, team, color, pos, vel, facing, kickPressed, local, bot, lastIn}
 const ball = { pos: {x:0,y:0}, vel: {x:0,y:0}, r: BR, mass: BM, owner: null };
 // goal posts are physical discs in haxball (trait goalPost: radius 8, invMass 0, bCoef 0.5)
@@ -603,7 +603,8 @@ function onNet(m) {
   } else if (m.t === "roster") {
     if (!Array.isArray(m.players)) return;
     roster = m.players.filter(r => r && typeof r === "object" &&
-      r.id !== undefined && (r.team === "blue" || r.team === "red"));
+      r.id !== undefined && typeof r.name === "string" &&
+      (r.team === "blue" || r.team === "red"));
     renderLobby();
     reconcilePlayers();
   } else if (m.t === "st") {
@@ -628,11 +629,12 @@ function reconcilePlayers() {
 }
 
 // pick a free spot on the player's own half (no overlap with discs or ball).
-// pass 1 avoids the ball too, pass 2 only other discs, pass 3 gives up
+// pass 1 avoids the ball too, pass 2 only other discs; if everything is taken
+// the collision solver separates the discs over the next few ticks
 function placeFree(p) {
   const bx = p.team === "blue" ? -FW / 4 : FW / 4;
   const ys = [0, 60, -60, 120, -120];
-  for (const avoidBall of [true, false, false]) {
+  for (const avoidBall of [true, false]) {
     for (const y of ys) {
       const free = (!avoidBall || Math.hypot(ball.pos.x - bx, ball.pos.y - y) > BR + PR + 4) &&
         players.every(o => o === p || Math.hypot(o.pos.x - bx, o.pos.y - y) > PR * 2.2);
@@ -899,6 +901,7 @@ function getInput(pl) {
   // movement, hold AND queued pulses, or a zombie hold fires a shot on its own
   if (ri && performance.now() - (ri.lastSeen || 0) > 400) {
     kickQueue.delete(pl.id);
+    dropBall(pl);   // a zombie hold must not fire a shot when input resumes
     return [0, 0, false, false];
   }
   const kp = (kickQueue.get(pl.id) || 0) > 0;
@@ -955,6 +958,8 @@ function step() {
   for (let i = 0; i < players.length; i++)
     for (let j = i + 1; j < players.length; j++)
       collideCircles(players[i], players[j], E_PLAYER_PLAYER);
+  // separation can push a disc through a wall: one last clamp
+  for (const pl of players) wallCollide(pl, E_WALL_PLAYER);
   wallCollide(ball, E_WALL_BALL);
 
   // goals: blue scores on the right, red on the left
@@ -1253,7 +1258,7 @@ function frame(t) {
       if (lost && el.classList.contains("hidden") && state !== "fulltime") {
         el.querySelector("h1").textContent = "Connection lost";
         el.classList.remove("hidden");
-      } else if (!lost && !el.classList.contains("hidden") && state !== "fulltime") {
+      } else if (!lost && !el.classList.contains("hidden")) {
         el.classList.add("hidden");
       }
     }
