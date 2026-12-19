@@ -279,11 +279,15 @@ function endTouch(e) {
       nubEl.style.transform = "translate(0px, 0px)";
       stickEl.style.visibility = "hidden";
     } else if (t.identifier === kickTouchId) {
+      const wasHeld = touchKickHeld;   // was this touch holding anything?
       kickTouchId = null; touchKickHeld = false;
       kickEl.classList.remove("pressed");
-      const pl = players.find(p => p.local && !p.bot);
-      // fire the shot only if this release ended their hold (a key may still hold)
-      if (pl && !holdsKick(pl)) pl.kickUp = true;
+      // fire the shot only for players whose hold THIS release ended
+      if (wasHeld) {
+        for (const pl of players) {
+          if (pl.local && !pl.bot && !holdsKick(pl)) pl.kickUp = true;
+        }
+      }
     }
   }
 }
@@ -338,12 +342,14 @@ addEventListener("keydown", e => {
 addEventListener("keyup", e => {
   const key = e.key.toLowerCase();
   const kickKey = key === " " || key === "enter";
+  // remember who was holding BEFORE the key state changes: a release only
+  // belongs to a player whose hold this very keyup ended
+  const holders = kickKey
+    ? players.filter(pl => pl.local && !pl.bot && holdsKick(pl))
+    : [];
   keys[key] = false;
   if (!kickKey) return;
-  // release fires only for a player whose hold THIS keyup ended:
-  // another held key (or touch) may keep their ball stuck
-  for (const pl of players) {
-    if (!pl.local || pl.bot) continue;
+  for (const pl of holders) {
     if (!holdsKick(pl)) pl.kickUp = true;
   }
 });
@@ -594,6 +600,7 @@ function hostOnData(conn, m) {
         if (performance.now() - ri.lastSeen > 400) {
           if (pl) dropBall(pl);
           kickQueue.delete(entry.id);
+          ri.up = false;
         }
         // up is sticky: a plain packet must not erase a release that landed
         // in the same tick as this one
@@ -1012,6 +1019,7 @@ function getInput(pl) {
     kickQueue.delete(pl.id);
     dropBall(pl);   // a zombie hold must not fire a shot when input resumes
     pl.kickUp = false;
+    ri.up = false;  // a release that died with the pause must not fire later
     return [0, 0, false, false, null, false];
   }
   const kp = (kickQueue.get(pl.id) || 0) > 0;
