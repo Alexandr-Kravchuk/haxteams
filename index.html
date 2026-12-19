@@ -287,20 +287,25 @@ function endTouch(e) {
 touchEl.addEventListener("touchend", endTouch);
 touchEl.addEventListener("touchcancel", e => {
   // cancel = drop everything without firing a shot
+  const khNow = touchKickHeld;   // capture before the handlers clear it
+  let kickCancelled = false, stickCancelled = false;
   for (const t of e.changedTouches) {
     if (t.identifier === kickTouchId) {
+      kickCancelled = true;
       kickTouchId = null; touchKickHeld = false;
       kickEl.classList.remove("pressed");
       const pl = players.find(p => p.local);
       if (pl) { dropBall(pl); pl.kickPulse = 0; }
     }
     if (t.identifier === stickTouchId) {
+      stickCancelled = true;
       stickTouchId = null; stickOrigin = null; touchVec = null;
       nubEl.style.transform = "translate(0px, 0px)";
       stickEl.style.visibility = "hidden";
     }
   }
-  sendCancel();   // a cancelled touch must not keep the host moving/holding
+  if (kickCancelled) sendCancel(khNow);
+  else if (stickCancelled) sendNeutral(khNow);
 });
 
 function moveNub(t) {
@@ -331,13 +336,14 @@ addEventListener("keydown", e => {
 addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
 addEventListener("blur", () => {
   // a tab that loses focus must not keep keys / touches stuck down
+  const khNow = touchKickHeld || !!keys[" "] || !!keys["enter"];
   for (const k in keys) keys[k] = false;
   touchKickHeld = false;
   touchVec = null; stickTouchId = null; stickOrigin = null; kickTouchId = null;
   stickEl.style.visibility = "hidden";
   kickEl.classList.remove("pressed");
   for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; }
-  sendCancel();   // a backgrounded tab stops producing frames: send NOW
+  sendCancel(khNow);   // a backgrounded tab stops producing frames: send NOW
 });
 document.addEventListener("visibilitychange", () => {
   // a backgrounded tab throttles rAF: pause the match clock while hidden
@@ -464,6 +470,7 @@ function createGame() {
   if (peer) peer.destroy();
   mode = "online";
   isHost = true;
+  setStartButton();   // reflect the role before the first roster packet
   const code = genRoomId();
   location.hash = "room=" + code;
   show("lobby");
@@ -561,12 +568,8 @@ function hostOnData(conn, m) {
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
-      if (pl && pl.carrying && !m.kh) {
-        // the release landed before the cancel: fire the shot, then drop
-        ball.vel.x = pl.facing.x * KICK_POWER + pl.vel.x * 0.5;
-        ball.vel.y = pl.facing.y * KICK_POWER + pl.vel.y * 0.5;
-      }
-      if (pl) dropBall(pl);
+      // an interrupt: a still-held kick keeps the ball, a released one drops it
+      if (pl && !m.kh) dropBall(pl);
       kickQueue.delete(entry.id);
       remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, lastSeen: performance.now() });
       return;
@@ -605,6 +608,7 @@ function connect(roomId, name) {
   if (peer) peer.destroy();
   mode = "online";
   isHost = false;
+  setStartButton();   // reflect the role before the first roster packet
   show("lobby");
   setLobbyLink(roomId);
   setStatus("Connecting…");
@@ -791,12 +795,18 @@ function applyState(m) {
 
 // send my input to the host (on change + periodic keepalive)
 let lastSent = "";
-function sendCancel() {
+// Interrupt events: sendCancel says "the hold may survive" (kick touch went
+// away), sendNeutral says "movement stopped" (stick cancelled, kick intact).
+// Both capture the hold state BEFORE the handlers clear it.
+function sendCancel(kh) {
   if (hostConn && hostConn.open) {
-    // kh reflects the finger state: a cancelled stick must not drop a ball
-    // that the KICK touch is still holding
-    hostConn.send({ t: "in", d: [0, 0], k: 0,
-      kh: touchKickHeld || !!keys[" "] || !!keys["enter"], cancel: true });
+    hostConn.send({ t: "in", d: [0, 0], k: 0, kh, cancel: true });
+    lastSent = "";
+  }
+}
+function sendNeutral(kh) {
+  if (hostConn && hostConn.open) {
+    hostConn.send({ t: "in", d: [0, 0], k: 0, kh });
     lastSent = "";
   }
 }
