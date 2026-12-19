@@ -246,6 +246,12 @@ let stickTouchOwner = null;  // which local player the joystick controls
 
 // wipe every touch state: used when a match starts or ends, so a finger left
 // on the glass cannot block the next press
+// pending kick events (pulse / release) queued on the Full Time screen must
+// not leak into the new match
+function clearKickEvents() {
+  for (const p of players) { p.kickPulse = 0; p.kickUp = false; }
+}
+
 function resetTouch() {
   stickTouchId = null; stickOrigin = null; touchVec = null; stickTouchOwner = null;
   kickTouchId = null; touchKickHeld = false; kickTouchOwner = null;
@@ -476,6 +482,7 @@ function startLocal(m) {
   matchTime = MATCH_TIME;
   matchEndsAt = performance.now() + MATCH_TIME * 1000;
   matchEpoch = matchEndsAt;
+  clearKickEvents();   // nothing queued before the whistle survives into play
   resetKickoff();
   show(null);
   state = "play";
@@ -803,6 +810,7 @@ function hostStart() {
   matchTime = MATCH_TIME;
   matchEndsAt = performance.now() + MATCH_TIME * 1000;
   matchEpoch = matchEndsAt;
+  clearKickEvents();   // nothing queued before the whistle survives into play
   resetKickoff();
   show(null);
   state = "play";
@@ -832,7 +840,7 @@ function applyState(m) {
     score.left = m.s[0]; score.right = m.s[1];
     if (Number.isFinite(m.mt)) matchTime = m.mt;
     if (m.tf) { fullTimeText = m.tf; state = "fulltime"; return; }
-    if (state === "fulltime") { resetTouch(); state = "play"; }
+    if (state === "fulltime") { resetTouch(); clearKickEvents(); state = "play"; }
     if (m.g && !goalText) { beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140); }
     goalText = m.g;
     state = m.g ? "goal" : "play";
@@ -1140,6 +1148,7 @@ document.getElementById("btnMenu").onclick = () => {
 };
 document.getElementById("btnAgain").onclick = () => {
   resetTouch();   // fingers left on the glass must not block the new match
+  clearKickEvents();   // a kick queued on the Full Time screen dies here
   score = { left: 0, right: 0 };
   goalText = "";   // a stale goal banner would freeze the guests in "goal"
   matchTime = MATCH_TIME;
