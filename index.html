@@ -264,8 +264,8 @@ function clearKickEvents() {
 // a new phase (kickoff, match start): everything queued dies here
 function newPhase() {
   kickSeq++;
-  lastTP.clear();
-  lastRL.clear();      // a new match: event totals start from zero
+  // tp/rl totals stay MONOTONIC per session: a rematch must not replay the
+  // old taps, and a keepalive in flight after newPhase must not resurface them
 }
 
 function resetTouch() {
@@ -402,18 +402,19 @@ addEventListener("keyup", e => {
     : [];
   keys[key] = false;
   if (!kickKey) return;
-  // a tap completes on keyup: grab + shot in one event; a bare release (a key
-  // that was holding) shoots while carrying
-  for (const pl of players) {
-    if (!pl.local || pl.bot) continue;
-    if (pl.pendingPress) {
-      pl.pendingPress = false;
-      pl.evQueue.push({ t: "tap", dir: { x: pl.facing.x, y: pl.facing.y } });
-      pl.tpTotal++;
-    } else if (holders.includes(pl)) {
-      pl.evQueue.push({ t: "rel", dir: { x: pl.facing.x, y: pl.facing.y } });
-      pl.rlTotal++;
-    }
+  // the tap completes for the player THAT key belongs to (same scheme as
+  // keydown), so blue's keyup cannot queue a tap for red
+  const pl = players.find(p => p.local && !p.bot && p.team === (key === " " ? "blue" : "red")) ||
+             players.find(p => p.local && !p.bot) ||
+             players.find(p => p.local);
+  if (!pl) return;
+  if (pl.pendingPress) {
+    pl.pendingPress = false;
+    pl.evQueue.push({ t: "tap", dir: { x: pl.facing.x, y: pl.facing.y } });
+    pl.tpTotal++;
+  } else if (holders.includes(pl)) {
+    pl.evQueue.push({ t: "rel", dir: { x: pl.facing.x, y: pl.facing.y } });
+    pl.rlTotal++;
   }
 });
 addEventListener("blur", () => {
@@ -930,7 +931,10 @@ function sendCancel(kh, me) {
 }
 function sendNeutral(kh) {
   if (hostConn && hostConn.open && state === "play") {
-    hostConn.send({ t: "in", d: [0, 0], k: 0, kh, e: matchEpoch, s: kickSeq });
+    const me = players.find(p => p.local && !p.bot);
+    // tp/rl ride along so the post-pause baseline resync cannot miss them
+    hostConn.send({ t: "in", d: [0, 0], kh, tp: me ? me.tpTotal : 0,
+      rl: me ? me.rlTotal : 0, e: matchEpoch, s: kickSeq });
     lastSent = "";
   }
 }
@@ -1030,24 +1034,28 @@ function movePlayer(pl, ix, iy, kickHeld) {
   const dx = ball.pos.x - pl.pos.x, dy = ball.pos.y - pl.pos.y;
   let dist = Math.hypot(dx, dy);
 
-  // Kick events: a tap grabs then shoots in the same tick (or waits while the
-  // ball is out of reach); a rel shoots while carrying; an orphan rel dies at
-  // once. Bounded so one bad packet cannot spin the tick.
+  // Kick events: a tap grabs then shoots in the same tick; while the ball is
+  // out of reach the tap STAYS at the head of the queue but later events still
+  // process (a rel behind a blocked tap must not survive the tick); a rel
+  // shoots while carrying, an orphan rel dies at once. Bounded per tick.
   let guard = 4;
-  while (pl.evQueue.length && guard-- > 0) {
-    const ev = pl.evQueue[0];
+  const rest = [];
+  for (const ev of pl.evQueue) {
+    if (guard-- <= 0) { rest.push(ev); continue; }
     const dir = ev.dir || pl.facing;
     if (ev.t === "tap") {
       if (!pl.carrying) {
-        // out of reach or owned by another: the tap waits in the queue
-        if (dist >= KICK_REACH + 4 || !(ball.owner === null || ball.owner === pl.id)) break;
+        // out of reach or owned by another: the tap waits, later events pass it
+        if (dist >= KICK_REACH + 4 || !(ball.owner === null || ball.owner === pl.id)) {
+          rest.push(ev);
+          continue;
+        }
         pl.carrying = true;
         ball.owner = pl.id;
       }
       ball.vel.x = dir.x * KICK_POWER + pl.vel.x * 0.5;
       ball.vel.y = dir.y * KICK_POWER + pl.vel.y * 0.5;
       dropBall(pl);
-      pl.evQueue.shift();
       pl.noGrabUntil = performance.now() + 250;   // a held key must not re-grab at once
       beep(180, 0.08, 0.1);
     } else {
@@ -1059,9 +1067,9 @@ function movePlayer(pl, ix, iy, kickHeld) {
         pl.noGrabUntil = performance.now() + 250;
         beep(180, 0.08, 0.1);
       }
-      pl.evQueue.shift();
     }
   }
+  pl.evQueue = rest;
   // hold = dribble: grab without a tap event
   if (!pl.carrying && kickHeld && performance.now() > pl.noGrabUntil &&
       dist < KICK_REACH + 4 && (ball.owner === null || ball.owner === pl.id)) {
@@ -1072,6 +1080,7 @@ function movePlayer(pl, ix, iy, kickHeld) {
   if (pl.carrying) {
     if (!kickHeld) {
       dropBall(pl);   // hold lost without a release event: drop, no shot
+      pl.pendingPress = false;   // the stale tap must not fire on a later approach
     } else if (dist < KICK_REACH + 6) {
       // stick the ball firmly in front of the player
       const tx = pl.pos.x + pl.facing.x * (PR + BR + 2);
@@ -1080,6 +1089,7 @@ function movePlayer(pl, ix, iy, kickHeld) {
       ball.vel.y = (ty - ball.pos.y) * 0.5 + pl.vel.y;
     } else {
       dropBall(pl);  // lost the ball while holding
+      pl.pendingPress = false;
     }
   }
 }
