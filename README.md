@@ -132,6 +132,17 @@ Robustness notes:
 - Goal → kickoff reset after a 1.5 s celebration.
 - No offside, no throw-ins: the ball bounces off the walls (restitution 0.5).
 
+## Turbo exploit for haxball.com/play
+
+`exploit-turbo.js` is a console snippet for the ORIGINAL haxball site: paste it
+into DevTools on <https://www.haxball.com/play>, press **Z** in the game and
+your disc gets turbo mode (acceleration 0.1 → 0.3), press Z again to switch it
+off. Haxball hides everything inside one IIFE, so the exploit fetches the
+game's own `game-min.js`, injects a one-line capture of every physics struct
+into the per-tick physics, re-boots the game with it (and drives the nick →
+join flow back itself), then flips `struct.Qe` live — the physics reads it
+every tick, so speed changes mid-match.
+
 ## Privacy
 
 HaxTeams has no backend of its own and stores nothing about you on a server.
