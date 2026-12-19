@@ -281,8 +281,9 @@ function endTouch(e) {
     } else if (t.identifier === kickTouchId) {
       kickTouchId = null; touchKickHeld = false;
       kickEl.classList.remove("pressed");
-      const pl = players.find(p => p.local);
-      if (pl) pl.kickUp = true;   // touchend = explicit release: fire the shot
+      const pl = players.find(p => p.local && !p.bot);
+      // fire the shot only if this release ended their hold (a key may still hold)
+      if (pl && !holdsKick(pl)) pl.kickUp = true;
     }
   }
 }
@@ -340,12 +341,10 @@ addEventListener("keyup", e => {
   keys[key] = false;
   if (!kickKey) return;
   // release fires only for a player whose hold THIS keyup ended:
-  // another held key may keep their ball stuck
+  // another held key (or touch) may keep their ball stuck
   for (const pl of players) {
-    if (!pl.local || pl.bot || !pl.carrying) continue;
-    const stillHeld = touchKickHeld ||
-      (pl.team === "blue" ? (!!keys[" "] || !!keys["enter"]) : !!keys["enter"]);
-    if (!stillHeld) pl.kickUp = true;
+    if (!pl.local || pl.bot) continue;
+    if (!holdsKick(pl)) pl.kickUp = true;
   }
 });
 addEventListener("blur", () => {
@@ -355,7 +354,7 @@ addEventListener("blur", () => {
   touchVec = null; stickTouchId = null; stickOrigin = null; kickTouchId = null;
   stickEl.style.visibility = "hidden";
   kickEl.classList.remove("pressed");
-  for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; }
+  for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; p.kickUp = false; }
   sendCancel();   // a backgrounded tab stops producing frames: send NOW
 });
 document.addEventListener("visibilitychange", () => {
@@ -947,6 +946,14 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
   }
 }
 
+// does this player's kick hold survive right now? mirrors localInput's
+// key mapping so keyup/touchend fire a release only when the hold truly ends
+function holdsKick(pl) {
+  return touchKickHeld ||
+    (pl.local && mode !== "pvp" && (keys[" "] || keys["enter"])) ||
+    (pl.team === "blue" ? !!keys[" "] : !!keys["enter"]);
+}
+
 function localInput(pl) {
   let ix = 0, iy = 0;
   if (pl.local && touchVec) {
@@ -1004,6 +1011,7 @@ function getInput(pl) {
   if (ri && performance.now() - (ri.lastSeen || 0) > 400) {
     kickQueue.delete(pl.id);
     dropBall(pl);   // a zombie hold must not fire a shot when input resumes
+    pl.kickUp = false;
     return [0, 0, false, false, null, false];
   }
   const kp = (kickQueue.get(pl.id) || 0) > 0;
