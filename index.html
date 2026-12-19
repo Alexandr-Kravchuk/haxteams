@@ -196,7 +196,7 @@ const ICE = { iceServers: [
 ] };
 const CONNECT_TIMEOUT_MS = 10000;
 let peer = null, myId = null, roster = [], isHost = false, connTimer = 0;
-let tearingDown = false, lastSnapAt = 0, watchdogShown = false, cancelPending = false;
+let tearingDown = false, lastSnapAt = 0, watchdogShown = false;
 let hostConn = null;    // client side: the connection to the host
 let roomMeta = [];      // host side: [{id, name, team, conn}] (host = id 0, conn null)
 let nextId = 1;
@@ -282,7 +282,7 @@ touchEl.addEventListener("touchcancel", e => {
       kickEl.classList.remove("pressed");
       const pl = players.find(p => p.local);
       if (pl) { dropBall(pl); pl.kickPressed = false; }
-      cancelPending = true;   // cancel, not a shot
+      sendCancel();   // cancel, not a shot
     }
     if (t.identifier === stickTouchId) {
       stickTouchId = null; stickOrigin = null; touchVec = null;
@@ -309,8 +309,10 @@ addEventListener("keydown", e => {
   keys[k] = true;
   if (e.repeat) return;            // auto-repeat must not re-fire the kick pulse
   if (e.key === " " || e.key === "Enter") {
-    // per-team scheme first; a lone local player answers to BOTH keys
-    const pl = players.find(p => p.local && p.team === (e.key === " " ? "blue" : "red")) ||
+    // per-team scheme first, bots never take keyboard impulses, and a lone
+    // local player answers to BOTH keys
+    const pl = players.find(p => p.local && !p.bot && p.team === (e.key === " " ? "blue" : "red")) ||
+               players.find(p => p.local && !p.bot) ||
                players.find(p => p.local);
     if (pl) pl.kickPressed = true;
   }
@@ -324,7 +326,7 @@ addEventListener("blur", () => {
   stickEl.style.visibility = "hidden";
   kickEl.classList.remove("pressed");
   for (const p of players) if (p.local) { dropBall(p); p.kickPressed = false; }
-  cancelPending = true;   // tell the host: this release was a cancel, not a shot
+  sendCancel();   // a backgrounded tab stops producing frames: send NOW
 });
 document.addEventListener("visibilitychange", () => {
   // a backgrounded tab throttles rAF: pause the match clock while hidden
@@ -448,7 +450,8 @@ function createGame() {
   setLobbyLink(code);
   setStatus("Creating room…");
   document.getElementById("btnStart").disabled = true;   // no empty room yet
-  peer = new Peer("hax" + code, { config: ICE });
+  peer = newPeer("hax" + code);
+  if (!peer) return;   // CDN unreachable: status already says so
   peer.on("open", () => {
     clearTimeout(connTimer);
     if (roomMeta.length) return;   // broker reconnect must not wipe the room
@@ -482,6 +485,15 @@ function createGame() {
   }, CONNECT_TIMEOUT_MS);
 }
 function pub(p) { return { id: p.id, name: p.name, team: p.team, host: p.id === 0 }; }
+
+// Peer comes from a CDN; if it never loaded, say so instead of hanging
+function newPeer(id) {
+  if (typeof Peer === "undefined") {
+    setStatus("⚠ PeerJS failed to load — check your connection and try again.");
+    return null;
+  }
+  return id ? new Peer(id, { config: ICE }) : new Peer({ config: ICE });
+}
 function broadcastRoster() {
   roster = roomMeta.map(pub);
   renderLobby();
@@ -570,7 +582,8 @@ function connect(roomId, name) {
   show("lobby");
   setLobbyLink(roomId);
   setStatus("Connecting…");
-  peer = new Peer({ config: ICE });
+  peer = newPeer(null);
+  if (!peer) return;   // CDN unreachable: status already says so
   peer.on("open", () => {
     if (hostConn && hostConn.open) return;   // broker reconnect: keep the live channel
     hostConn = peer.connect("hax" + roomId, { reliable: true });
@@ -581,6 +594,7 @@ function connect(roomId, name) {
         // mid-match the host vanished: say so instead of freezing on the last frame
         document.querySelector("#hostleft h1").textContent = "The host left";
         leaveSession(); show("hostleft");
+        watchdogShown = false;   // this overlay is not the watchdog's to hide
         return;
       }
       // died in the lobby: say so there instead of freezing silently
@@ -749,15 +763,15 @@ function applyState(m) {
 
 // send my input to the host (on change + periodic keepalive)
 let lastSent = "";
+function sendCancel() {
+  if (hostConn && hostConn.open) {
+    hostConn.send({ t: "in", d: [0, 0], kp: false, kh: false, cancel: true });
+    lastSent = "";
+  }
+}
+
 function sendInput(pl) {
   if (!hostConn || !hostConn.open) return;
-  if (cancelPending) {
-    // blur / touchcancel: the host must drop the ball, not fire a shot
-    cancelPending = false;
-    lastSent = "";
-    hostConn.send({ t: "in", d: [0, 0], kp: false, kh: false, cancel: true });
-    return;
-  }
   const [ix, iy, kp, kh] = localInput(pl);
   const sig = ix + "," + iy + "," + (kp ? 1 : 0) + "," + (kh ? 1 : 0);
   const now = performance.now();
