@@ -389,6 +389,7 @@ function myName() {
 }document.getElementById("nameInput").value = store.get("haxteams-name") || "";
 document.getElementById("nameInput").addEventListener("change", e => {
   store.set("haxteams-name", e.target.value.trim());
+  document.getElementById("joinName").value = e.target.value;   // sync the other field
   if (isHost && roomMeta.length) {
     roomMeta[0].name = myName();
     const pl = players.find(p => p.id === myId);
@@ -400,6 +401,7 @@ document.getElementById("nameInput").addEventListener("change", e => {
 });
 document.getElementById("joinName").addEventListener("change", e => {
   store.set("haxteams-name", e.target.value.trim());
+  document.getElementById("nameInput").value = e.target.value;   // sync the other field
 });
 document.getElementById("joinName").addEventListener("keydown", e => {
   if (e.key === "Enter") document.getElementById("btnJoin").click();
@@ -407,6 +409,7 @@ document.getElementById("joinName").addEventListener("keydown", e => {
 document.getElementById("btnJoin").onclick = () => {
   const name = document.getElementById("joinName").value.trim();
   store.set("haxteams-name", name);
+  document.getElementById("nameInput").value = name;   // keep both fields in sync
   initAudio();
   connect(pendingRoom, name || "Player");
 };
@@ -467,6 +470,7 @@ function createGame() {
   setLobbyLink(code);
   setStatus("Creating room…");
   document.getElementById("btnStart").disabled = true;   // no empty room yet
+  roster = []; renderLobby();   // no stale lineup from the previous room
   peer = newPeer("hax" + code);
   if (!peer) return;   // CDN unreachable: status already says so
   peer.on("open", () => {
@@ -557,7 +561,12 @@ function hostOnData(conn, m) {
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
-      if (pl && !m.kh) dropBall(pl);
+      if (pl && pl.carrying && !m.kh) {
+        // the release landed before the cancel: fire the shot, then drop
+        ball.vel.x = pl.facing.x * KICK_POWER + pl.vel.x * 0.5;
+        ball.vel.y = pl.facing.y * KICK_POWER + pl.vel.y * 0.5;
+      }
+      if (pl) dropBall(pl);
       kickQueue.delete(entry.id);
       remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, lastSeen: performance.now() });
       return;
@@ -599,6 +608,7 @@ function connect(roomId, name) {
   show("lobby");
   setLobbyLink(roomId);
   setStatus("Connecting…");
+  roster = []; renderLobby();   // no stale lineup from the previous room
   peer = newPeer(null);
   if (!peer) return;   // CDN unreachable: status already says so
   peer.on("open", () => {
