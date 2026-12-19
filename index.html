@@ -221,7 +221,7 @@ function makePlayer(id, name, team, local) {
   return {
     id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
-    r: PR, mass: PM, kickPulse: 0, kickUp: 0, kickUpTotal: 0,
+    r: PR, mass: PM, kickPulse: 0, kickUp: 0, kickUpTotal: 0, noGrabUntil: 0,
   };
 }
 
@@ -642,6 +642,7 @@ function hostOnData(conn, m) {
       if (pl && !m.kh) dropBall(pl);
       kickQueue.delete(entry.id);
       upQueue.delete(entry.id);   // a cancelled release must not fire later
+      uFlush.delete(entry.id);    // cancel resynced lastU: no adopt needed
       if (m.u !== undefined) lastU.set(entry.id, m.u);   // resync the wire count
       remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, up: false, lastSeen: performance.now() });
       return;
@@ -921,7 +922,7 @@ function sendInput(pl) {
   const u = pl.kickUpTotal;   // absolute: duplicate packets are idempotent
   const sig = ix + "," + iy + "," + k + "," + (kh ? 1 : 0) + "," + u;
   const now = performance.now();
-  if (k > 0 || u > 0 || sig !== lastSent || now - (sendInput.t || 0) > 150) {
+  if (k > 0 || sig !== lastSent || now - (sendInput.t || 0) > 150) {
     lastSent = sig; sendInput.t = now;
     hostConn.send({ t: "in", d: [ix, iy], k, kh: !!kh, u, e: matchEpoch, s: kickSeq });
   }
@@ -1034,12 +1035,13 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
       ball.vel.y = dir.y * KICK_POWER + pl.vel.y * 0.5;
       dropBall(pl);
       consumeRelease(pl); releases--;
+      pl.noGrabUntil = performance.now() + 250;   // a held key must not re-grab at once
       beep(180, 0.08, 0.1);
     }
     dist = Math.hypot(ball.pos.x - pl.pos.x, ball.pos.y - pl.pos.y);
   }
-  if (!pl.carrying && kickHeld && dist < KICK_REACH + 4 &&
-      (ball.owner === null || ball.owner === pl.id)) {
+  if (!pl.carrying && kickHeld && performance.now() > pl.noGrabUntil &&
+      dist < KICK_REACH + 4 && (ball.owner === null || ball.owner === pl.id)) {
     pl.carrying = true;
     ball.owner = pl.id;
     beep(180, 0.06, 0.08);
@@ -1053,6 +1055,7 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
       dropBall(pl);
       if (releases > 0) consumeRelease(pl);
       if (presses > 0) consumePress(pl);
+      pl.noGrabUntil = performance.now() + 250;   // a held key must not re-grab at once
       beep(180, 0.08, 0.1);
     } else if (!kickHeld) {
       dropBall(pl);   // hold lost without a release event: drop, no shot
