@@ -980,10 +980,11 @@ function botInput(pl) {
   const ballDist = Math.hypot(ball.pos.x - pl.pos.x, ball.pos.y - pl.pos.y);
   if (ballDist < KICK_REACH + 2) {
     pl.facing = { x: kickDir.x, y: kickDir.y };   // shoot where THEY score
-    return [ix, iy, true, false, kickDir];
+    // pulse grabs the ball, up fires the shot in the same tick
+    return [ix, iy, true, false, kickDir, true];
   }
-  if (ballDist < 60 && len(pl.vel) < 0.5) return [ix, iy, false, true];
-  return [ix, iy, false, false];
+  if (ballDist < 60 && len(pl.vel) < 0.5) return [ix, iy, false, true, null, false];
+  return [ix, iy, false, false, null, false];
 }
 
 function getInput(pl) {
@@ -991,7 +992,7 @@ function getInput(pl) {
   if (pl.local) {
     const r = localInput(pl);
     if (r[2]) pl.kickPulse = 0;   // consume the pulse once it reached movePlayer
-    return r;
+    return [r[0], r[1], r[2], r[3], null, r[4]];
   }
   // kick pulses live in their own queue: a fast tap must survive until read
   const ri = remoteInputs.get(pl.id);
@@ -1000,13 +1001,13 @@ function getInput(pl) {
   if (ri && performance.now() - (ri.lastSeen || 0) > 400) {
     kickQueue.delete(pl.id);
     dropBall(pl);   // a zombie hold must not fire a shot when input resumes
-    return [0, 0, false, false, false];
+    return [0, 0, false, false, null, false];
   }
   const kp = (kickQueue.get(pl.id) || 0) > 0;
   if (kp) kickQueue.set(pl.id, kickQueue.get(pl.id) - 1);
-  if (!ri) return [0, 0, kp, false, false];
+  if (!ri) return [0, 0, kp, false, null, false];
   const up = ri.up; ri.up = false;
-  return [ri.d[0], ri.d[1], kp, ri.kh, up];
+  return [ri.d[0], ri.d[1], kp, ri.kh, null, up];
 }
 
 function step() {
