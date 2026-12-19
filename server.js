@@ -27,8 +27,11 @@ const server = http.createServer((req, res) => {
   catch { res.writeHead(400); res.end("400 bad url"); return; }
   if (p === "/" || p === "") p = "/index.html";
   const file = path.normalize(path.join(DIR, p));
-  // check the separator too, or a sibling dir like haxballX would leak through
-  if (!file.startsWith(DIR + path.sep)) { res.writeHead(403); res.end("403"); return; }
+  // public list only: no .git, no photos, no symlink escapes
+  const rel = path.relative(DIR, file).split(path.sep).join("/");
+  const ok = rel === "index.html" ||
+    [".png", ".jpg", ".jpeg", ".svg", ".ico"].includes(path.extname(rel));
+  if (rel.includes("/") || !ok) { res.writeHead(403); res.end("403"); return; }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); res.end("404 not found"); return; }
     res.writeHead(200, { "content-type": MIME[path.extname(file)] || "application/octet-stream" });
