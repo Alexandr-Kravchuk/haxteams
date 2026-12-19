@@ -101,6 +101,7 @@
   <div class="sub">You've been invited to a game!</div>
   <input id="joinName" placeholder="Your name" maxlength="16">
   <button id="btnJoin">Join game</button>
+  <button id="btnJoinBack" style="background:none;border:1px solid #5a7184;color:#9fb6c6">← Back to menu</button>
   <div class="keys">Press Enter to join</div>
 </div>
 
@@ -114,6 +115,7 @@
   </div>
   <button id="btnSwitch">🔁 Switch team</button>
   <button id="btnStart">▶️ Start match</button>
+  <button id="btnLobbyBack" style="background:none;border:1px solid #5a7184;color:#9fb6c6">← Back to menu</button>
   <div id="lobbyStatus"></div>
 </div>
 
@@ -193,6 +195,7 @@ const ICE = { iceServers: [
 ] };
 const CONNECT_TIMEOUT_MS = 10000;
 let peer = null, myId = null, roster = [], isHost = false, connTimer = 0;
+let tearingDown = false, lastSnapAt = 0;
 let hostConn = null;    // client side: the connection to the host
 let roomMeta = [];      // host side: [{id, name, team, conn}] (host = id 0, conn null)
 let nextId = 1;
@@ -277,7 +280,7 @@ touchEl.addEventListener("touchcancel", e => {
       kickTouchId = null; touchKickHeld = false;
       kickEl.classList.remove("pressed");
       const pl = players.find(p => p.local);
-      if (pl) { pl.carrying = false; pl.kickPressed = false; }
+      if (pl) { dropBall(pl); pl.kickPressed = false; }
     }
     if (t.identifier === stickTouchId) {
       stickTouchId = null; stickOrigin = null; touchVec = null;
@@ -321,7 +324,7 @@ addEventListener("blur", () => {
   stickEl.style.visibility = "hidden";
   kickEl.classList.remove("pressed");
   const pl = players.find(p => p.local);
-  if (pl) { pl.carrying = false; pl.kickPressed = false; }
+  if (pl) { dropBall(pl); pl.kickPressed = false; }
 });
 document.addEventListener("visibilitychange", () => {
   // a backgrounded tab throttles rAF: pause the match clock while hidden
@@ -333,10 +336,14 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 addEventListener("keydown", e => {
-  if (e.key === "Escape" && state !== "menu") {
-    leaveSession();
-    state = "menu";
-    show("menu");
+  if (e.key === "Escape") {
+    const lobbyOpen = !document.getElementById("lobby").classList.contains("hidden");
+    const joinOpen = !document.getElementById("join").classList.contains("hidden");
+    if (state !== "menu" || lobbyOpen || joinOpen) {
+      leaveSession();
+      state = "menu";
+      show("menu");
+    }
   }
 });
 
@@ -452,14 +459,18 @@ function createGame() {
     setStatus("");
   });
   peer.on("error", e => peerError(e));
-  peer.on("disconnected", () => { if (!peer.destroyed) peer.reconnect(); });
+  peer.on("disconnected", () => { if (!peer.destroyed && !tearingDown) peer.reconnect(); });
   peer.on("connection", conn => {
     conn.on("data", m => hostOnData(conn, m));
     conn.on("error", e => setStatus("⚠ Connection error: " + e.type));
     conn.on("close", () => {
       const gone = roomMeta.find(p => p.conn === conn);
       roomMeta = roomMeta.filter(p => p.conn !== conn);
-      if (gone) { players = players.filter(p => p.id !== gone.id); remoteInputs.delete(gone.id); }
+      if (gone) {
+        players = players.filter(p => p.id !== gone.id);
+        remoteInputs.delete(gone.id);
+        if (ball.owner === gone.id) ball.owner = null;
+      }
       broadcastRoster();
     });
   });
@@ -494,6 +505,7 @@ function setLobbyLink(code) {
 }
 
 function hostOnData(conn, m) {
+  if (!m || typeof m.t !== "string") return;
   const entry = roomMeta.find(p => p.conn === conn);
   if (m.t === "join" && !entry) {
     if (roomMeta.length >= 8) { conn.send({ t: "full" }); return; }
@@ -512,8 +524,12 @@ function hostOnData(conn, m) {
     broadcastRoster();
   } else if (m.t === "in" && entry) {
     // validate: a malformed packet must not kill the host's frame loop
-    if (Array.isArray(m.d) && m.d.length === 2 && isFinite(m.d[0]) && isFinite(m.d[1]))
-      remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh });
+    if (Array.isArray(m.d) && m.d.length === 2 && isFinite(m.d[0]) && isFinite(m.d[1])) {
+      const ri = remoteInputs.get(entry.id);
+      if (ri) { ri.d = m.d; ri.kh = !!m.kh; }
+      else remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh, lastSeen: performance.now() });
+      remoteInputs.get(entry.id).lastSeen = performance.now();
+    }
     if (m.kp) kickQueue.set(entry.id, (kickQueue.get(entry.id) || 0) + 1);
   } else if (m.t === "name" && entry) {
     entry.name = String(m.name || "Player").slice(0, 16);
@@ -547,12 +563,14 @@ function connect(roomId, name) {
     hostConn.on("close", () => {
       if (state === "lobby") { setStatus("⚠ Host left the game."); return; }
       // mid-match the host vanished: say so instead of freezing on the last frame
-      if (state !== "menu") { leaveSession(); show("hostleft"); }
+      if (state !== "menu") {
+        document.querySelector("#hostleft h1").textContent = "The host left";
+        leaveSession(); show("hostleft");
+      }
     });
   });
   peer.on("error", e => peerError(e));
-  peer.on("disconnected", () => { if (!peer.destroyed) peer.reconnect(); });
-  peer.on("disconnected", () => peer.reconnect());
+  peer.on("disconnected", () => { if (!peer.destroyed && !tearingDown) peer.reconnect(); });
   // if we never reach the host, say so instead of spinning forever
   connTimer = setTimeout(() => {
     if (!hostConn || !hostConn.open)
@@ -570,6 +588,7 @@ function peerError(e) {
 }
 
 function onNet(m) {
+  if (!m || typeof m.t !== "string") return;
   if (m.t === "joined") {
     myId = m.id;
     clearTimeout(connTimer);
@@ -578,6 +597,7 @@ function onNet(m) {
   } else if (m.t === "full") {
     setStatus("Room is full (8 players).");
   } else if (m.t === "roster") {
+    if (!Array.isArray(m.players)) return;
     roster = m.players;
     renderLobby();
     reconcilePlayers();
@@ -615,26 +635,35 @@ function placeFree(p) {
   p.pos.x = bx; p.pos.y = 0;
 }
 
+// one place that clears both fields, so owner and carrying never desync
+function dropBall(pl) {
+  pl.carrying = false;
+  if (ball.owner === pl.id) ball.owner = null;
+}
+
 // move a disc to the other half after a mid-match team switch
 function rehome(pl, team) {
   pl.team = team; pl.color = TEAM_COLOR[team];
-  pl.pos.x = team === "blue" ? -FW / 4 : FW / 4;
-  pl.pos.y = 0; pl.vel = {x:0,y:0};
+  pl.vel = {x:0,y:0};
+  dropBall(pl);
+  placeFree(pl);
   pl.facing = { x: team === "blue" ? 1 : -1, y: 0 };
-  if (ball.owner === pl.id) ball.owner = null;
 }
 
 // drop everything a room leaves behind (Esc / mode switch), so a stale room
 // can never receive snapshots of a new local match
 function leaveSession() {
-  ball.owner = null;
+  tearingDown = true;
   if (peer) { peer.destroy(); peer = null; }
+  tearingDown = false;
   hostConn = null;
   roomMeta = [];
   remoteInputs.clear();
   kickQueue.clear();
   goalText = "";
   fullTimeText = "";
+  for (const p of players) p.carrying = false;
+  ball.owner = null;
 }
 
 function renderLobby() {
@@ -666,11 +695,15 @@ function hostStart() {
 
 function applyState(m) {
   if (!isHost) {
+    lastSnapAt = performance.now();
     if (!Array.isArray(m.p) || !Array.isArray(m.b) || !Array.isArray(m.s)) return;
+    if (m.b.length < 4 || !m.b.every(Number.isFinite) ||
+        m.s.length < 2 || !Number.isFinite(m.s[0]) || !Number.isFinite(m.s[1])) return;
     // leave the lobby overlay as soon as the match is running
     if (!document.getElementById("lobby").classList.contains("hidden")) show(null);
     reconcilePlayers();
     for (const arr of m.p) {
+      if (!Array.isArray(arr) || arr.length < 7 || !arr.slice(1).every(Number.isFinite)) continue;
       const p = players.find(pl => pl.id === arr[0]);
       if (!p) continue;
       p.pos.x = arr[1]; p.pos.y = arr[2];
@@ -858,16 +891,21 @@ function getInput(pl) {
   if (kp) kickQueue.set(pl.id, kickQueue.get(pl.id) - 1);
   const ri = remoteInputs.get(pl.id);
   if (!ri) return [0, 0, kp, false];
+  // stale input: packets stopped but the channel is still open
+  if (performance.now() - (ri.lastSeen || 0) > 400) return [0, 0, kp, false];
   return [ri.d[0], ri.d[1], kp, ri.kh];
 }
 
 function step() {
   if (state === "goal") {
     if (isHost || mode !== "online") {
+      // the clock keeps running during the celebration: a late goal must not
+      // restart the match with a stale timer
+      matchTime = Math.max(0, (matchEndsAt - performance.now()) / 1000);
       goalTimer--;
+      if (matchTime <= 0) { endMatch(); return; }   // siren sounded mid-celebration
       if (goalTimer <= 0) {
         goalText = "";
-        if (matchTime <= 0) { endMatch(); return; }   // siren sounded mid-celebration
         resetKickoff(); state = "play";
       }
     }
@@ -897,6 +935,7 @@ function step() {
       collideCircles(players[i], players[j], E_PLAYER_PLAYER);
     }
     if (!players[i].carrying) collideCircles(players[i], ball, E_PLAYER_BALL);
+    for (const post of POSTS) collideCircles(players[i], post, E_POST);
   }
   for (const post of POSTS) collideCircles(ball, post, E_POST);
   // contacts can push a disc out while solving: re-check walls afterwards
@@ -920,6 +959,16 @@ function endMatch() {
   state = "fulltime";
 }
 document.getElementById("btnHostBack").onclick = () => {
+  leaveSession();
+  state = "menu";
+  show("menu");
+};
+document.getElementById("btnLobbyBack").onclick = () => {
+  leaveSession();
+  state = "menu";
+  show("menu");
+};
+document.getElementById("btnJoinBack").onclick = () => {
   leaveSession();
   state = "menu";
   show("menu");
@@ -1173,6 +1222,17 @@ function frame(t) {
       for (const p of roomMeta) if (p.conn && p.conn.open) p.conn.send(msg);
     }
     acc -= FIXED_DT;
+    // guest connection watchdog: no snapshots for 2.5 s = say so
+    if (mode === "online" && !isHost && state !== "menu") {
+      const lost = performance.now() - lastSnapAt > 2500;
+      const el = document.getElementById("hostleft");
+      if (lost && el.classList.contains("hidden")) {
+        el.querySelector("h1").textContent = "Connection lost";
+        el.classList.remove("hidden");
+      } else if (!lost && !el.classList.contains("hidden") && state !== "fulltime") {
+        el.classList.add("hidden");
+      }
+    }
   }
   draw();
   requestAnimationFrame(frame);
