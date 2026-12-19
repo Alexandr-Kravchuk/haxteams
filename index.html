@@ -602,7 +602,7 @@ function hostOnData(conn, m) {
     }
     broadcastRoster();
   } else if (m.t === "in" && entry) {
-    if (m.e !== undefined && m.e !== matchEpoch) return;   // input from a previous match
+    if (m.e !== matchEpoch) return;   // stale match or an ancient client tab
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
@@ -844,13 +844,13 @@ let lastSent = "";
 // Interrupt events: sendCancel says "the touch is gone" (ball drops now),
 // sendNeutral says "movement stopped" (stick cancelled, kick hold intact).
 function sendCancel(kh) {
-  if (hostConn && hostConn.open) {
+  if (hostConn && hostConn.open && state === "play") {
     hostConn.send({ t: "in", d: [0, 0], k: 0, kh, cancel: true, e: matchEpoch });
     lastSent = "";
   }
 }
 function sendNeutral(kh) {
-  if (hostConn && hostConn.open) {
+  if (hostConn && hostConn.open && state === "play") {
     hostConn.send({ t: "in", d: [0, 0], k: 0, kh, e: matchEpoch });
     lastSent = "";
   }
