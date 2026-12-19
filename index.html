@@ -845,13 +845,13 @@ let lastSent = "";
 // sendNeutral says "movement stopped" (stick cancelled, kick hold intact).
 function sendCancel(kh) {
   if (hostConn && hostConn.open) {
-    hostConn.send({ t: "in", d: [0, 0], k: 0, kh, cancel: true });
+    hostConn.send({ t: "in", d: [0, 0], k: 0, kh, cancel: true, e: matchEpoch });
     lastSent = "";
   }
 }
 function sendNeutral(kh) {
   if (hostConn && hostConn.open) {
-    hostConn.send({ t: "in", d: [0, 0], k: 0, kh });
+    hostConn.send({ t: "in", d: [0, 0], k: 0, kh, e: matchEpoch });
     lastSent = "";
   }
 }
@@ -1158,7 +1158,7 @@ document.getElementById("btnAgain").onclick = () => {
 function packState() {
   return {
     t: "st",
-    me: matchEndsAt,   // match epoch: late input from a previous match dies here
+    me: matchEpoch,   // match epoch: late input from a previous match dies here
     tf: state === "fulltime" ? fullTimeText : null,
     mt: +matchTime.toFixed(2),
     p: players.map(p => [p.id, +p.pos.x.toFixed(1), +p.pos.y.toFixed(1),
