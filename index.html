@@ -219,7 +219,7 @@ function makePlayer(id, name, team, local) {
   return {
     id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
-    r: PR, mass: PM, kickPulse: 0, kickUp: false,
+    r: PR, mass: PM, kickPulse: 0, kickUp: 0,
   };
 }
 
@@ -253,7 +253,7 @@ let stickTouchOwner = null;  // which local player the joystick controls
 // pending kick events (pulse / release) queued on the Full Time screen must
 // not leak into the new match
 function clearKickEvents() {
-  for (const p of players) { p.kickPulse = 0; p.kickUp = false; }
+  for (const p of players) { p.kickPulse = 0; p.kickUp = 0; }
   // a press that began before the match (or during the celebration) must not
   // carry its hold into play either — keys AND the touch kick
   keys[" "] = false; keys["enter"] = false;
@@ -322,7 +322,7 @@ function endTouch(e) {
       kickEl.classList.remove("pressed");
       // fire the shot only for the player this touch was holding
       if (wasHeld && kickTouchOwner && !holdsKick(kickTouchOwner)) {
-        kickTouchOwner.kickUp = true;
+        kickTouchOwner.kickUp++;
       }
       kickTouchOwner = null;
     }
@@ -340,7 +340,7 @@ touchEl.addEventListener("touchcancel", e => {
       // drop only if this release ended their hold (a key may still hold)
       if (pl) {
         if (!holdsKick(pl)) { dropBall(pl); pl.kickPulse = 0; }
-        pl.kickUp = false;   // an interrupt cancels a queued release too
+        pl.kickUp = 0;   // an interrupt cancels a queued release too
       }
       kickEl.classList.remove("pressed");
     }
@@ -351,8 +351,10 @@ touchEl.addEventListener("touchcancel", e => {
       stickEl.style.visibility = "hidden";
     }
   }
-  if (kickCancelled) sendCancel(players.some(p => p.local && !p.bot && holdsKick(p)));
-  else if (stickCancelled) sendNeutral(khNow);
+  if (kickCancelled) {
+    upPending = 0;   // an interrupt cancels queued releases too
+    sendCancel(players.some(p => p.local && !p.bot && holdsKick(p)));
+  } else if (stickCancelled) sendNeutral(khNow);
 });
 
 function moveNub(t) {
@@ -391,14 +393,15 @@ addEventListener("keyup", e => {
   keys[key] = false;
   if (!kickKey) return;
   for (const pl of holders) {
-    if (!holdsKick(pl)) pl.kickUp = true;
+    if (!holdsKick(pl)) pl.kickUp++;
   }
 });
 addEventListener("blur", () => {
   // a tab that loses focus must not keep keys / touches stuck down
   for (const k in keys) keys[k] = false;
   resetTouch();
-  for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; p.kickUp = false; }
+  for (const p of players) if (p.local) { dropBall(p); p.kickPulse = 0; p.kickUp = 0; }
+  upPending = 0;
   sendCancel(players.some(p => p.local && !p.bot && holdsKick(p)));   // send NOW
 });
 document.addEventListener("visibilitychange", () => {
@@ -644,7 +647,7 @@ function hostOnData(conn, m) {
         if (performance.now() - ri.lastSeen > 400) {
           if (pl) dropBall(pl);
           kickQueue.delete(entry.id);
-          ri.up = false;
+          upQueue.delete(entry.id);   // a release that died with the pause dies too
         }
         ri.d = m.d; ri.kh = !!m.kh;
         ri.lastSeen = performance.now();
@@ -652,7 +655,7 @@ function hostOnData(conn, m) {
         remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh, lastSeen: performance.now() });
       }
       // releases accumulate: two fast taps must give two shots, not one
-      if (m.up) upQueue.set(entry.id, (upQueue.get(entry.id) || 0) + 1);
+      if (m.u) upQueue.set(entry.id, (upQueue.get(entry.id) || 0) + m.u);
     }
     if (m.k) kickQueue.set(entry.id, (kickQueue.get(entry.id) || 0) + m.k);
   } else if (m.t === "name" && entry) {
@@ -874,6 +877,7 @@ function applyState(m) {
 
 // send my input to the host (on change + periodic keepalive)
 let lastSent = "";
+let upPending = 0;   // releases accumulated between two sends
 // Interrupt events: sendCancel says "the touch is gone" (ball drops now),
 // sendNeutral says "movement stopped" (stick cancelled, kick hold intact).
 function sendCancel(kh) {
@@ -892,13 +896,15 @@ function sendNeutral(kh) {
 function sendInput(pl) {
   if (!hostConn || !hostConn.open) return;
   const [ix, iy, kp, kh, up] = localInput(pl);
-  // send pulses as a COUNT: two taps between two sends must not merge
+  // pulses AND releases travel as COUNTS: two taps between two sends must not merge
   const k = pl.kickPulse; pl.kickPulse = 0;
-  const sig = ix + "," + iy + "," + k + "," + (kh ? 1 : 0) + "," + (up ? 1 : 0);
+  if (up) upPending++;
+  const sig = ix + "," + iy + "," + k + "," + (kh ? 1 : 0) + "," + upPending;
   const now = performance.now();
-  if (k > 0 || up || sig !== lastSent || now - (sendInput.t || 0) > 150) {
+  if (k > 0 || upPending || sig !== lastSent || now - (sendInput.t || 0) > 150) {
     lastSent = sig; sendInput.t = now;
-    hostConn.send({ t: "in", d: [ix, iy], k, kh: !!kh, up: !!up, e: matchEpoch, s: kickSeq });
+    hostConn.send({ t: "in", d: [ix, iy], k, kh: !!kh, u: upPending, e: matchEpoch, s: kickSeq });
+    upPending = 0;
   }
 }
 
@@ -1031,7 +1037,7 @@ function localInput(pl) {
     for (const [key, dx, dy] of k) if (keys[key]) { ix += dx; iy += dy; }
   }
   const kp = pl.kickPulse > 0;   // consumed by getInput / sendInput, not here
-  const up = pl.kickUp; pl.kickUp = false;   // consumed the same way
+  const up = pl.kickUp > 0; pl.kickUp = Math.max(0, pl.kickUp - 1);   // one release per tick
   const kh = holdsKick(pl);
   return [ix, iy, kp, kh, up];
 }
@@ -1073,7 +1079,7 @@ function getInput(pl) {
     kickQueue.delete(pl.id);
     upQueue.delete(pl.id);
     dropBall(pl);   // a zombie hold must not fire a shot when input resumes
-    pl.kickUp = false;
+    pl.kickUp = 0;
     return [0, 0, false, false, null, false];
   }
   const kp = (kickQueue.get(pl.id) || 0) > 0;
