@@ -17,13 +17,18 @@ const MIME = {
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
   ".md": "text/markdown; charset=utf-8",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
 };
 
 const server = http.createServer((req, res) => {
-  let p = decodeURIComponent(req.url.split("?")[0]);
+  let p;
+  try { p = decodeURIComponent(req.url.split("?")[0]); }
+  catch { res.writeHead(400); res.end("400 bad url"); return; }
   if (p === "/" || p === "") p = "/index.html";
   const file = path.normalize(path.join(DIR, p));
-  if (!file.startsWith(DIR)) { res.writeHead(403); res.end("403"); return; }
+  // check the separator too, or a sibling dir like haxballX would leak through
+  if (!file.startsWith(DIR + path.sep)) { res.writeHead(403); res.end("403"); return; }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); res.end("404 not found"); return; }
     res.writeHead(200, { "content-type": MIME[path.extname(file)] || "application/octet-stream" });

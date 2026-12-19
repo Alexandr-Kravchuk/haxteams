@@ -32,10 +32,10 @@
   /* lobby */
   #lobbyLink {
     font-size: 16px; background: #22303f; border: 1px solid #3a4d61; color: #9fd4ff;
-    padding: 10px 16px; border-radius: 10px; width: 480px; text-align: center;
+    padding: 10px 16px; border-radius: 10px; width: min(480px, 86vw); text-align: center;
     user-select: all; cursor: text;
   }
-  .teams { display: flex; gap: 40px; margin: 6px 0; }
+  .teams { display: flex; flex-wrap: wrap; gap: 40px; margin: 6px 0; }
   .team { min-width: 220px; text-align: center; }
   .team h3 { margin: 0 0 8px; font-size: 16px; }
   .team.blue h3 { color: #7fb2e8; }
@@ -145,7 +145,7 @@ const BALL_MAX_SPEED = 16;
 // ballArea walls bCoef = 1 → ball bounce = 0.5×1 = 0.5; outer planes 0.1
 const E_WALL_BALL = 0.5, E_WALL_PLAYER = 0.25;
 // haxball solver: restitution = bCoefA * bCoefB (0.5 * 0.5 = 0.25 for every pair)
-const E_BALL_BALL = 0.25, E_PLAYER_BALL = 0.25, E_PLAYER_PLAYER = 0.25, E_POST = 0.25;
+const E_NET = 0.05, E_PLAYER_BALL = 0.25, E_PLAYER_PLAYER = 0.25, E_POST = 0.25;
 const KICK_POWER = 5;             // kickStrength = 5
 const KICK_REACH = PR + BR + 8;
 const MATCH_TIME = 300;           // 5-minute match
@@ -194,7 +194,6 @@ function makePlayer(id, name, team, local) {
     id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
     r: PR, mass: PM, kickPressed: false,
-    lastIn: { ix: 0, iy: 0, kp: false, kh: false },
   };
 }
 
@@ -235,8 +234,8 @@ touchEl.addEventListener("touchstart", e => {
       stickEl.style.top = (t.clientY - 62) + "px";
       stickEl.style.visibility = "visible";
       moveNub(t);
-    } else if (kickTouchId === null) {
-      // right half: tap = kick, hold = carry the ball
+    } else if (kickTouchId === null && t.clientX >= innerWidth * 0.6) {
+      // right half only: tap = kick, hold = carry the ball
       kickTouchId = t.identifier;
       touchKickHeld = true;
       kickEl.classList.add("pressed");
@@ -262,7 +261,22 @@ function endTouch(e) {
   }
 }
 touchEl.addEventListener("touchend", endTouch);
-touchEl.addEventListener("touchcancel", endTouch);
+touchEl.addEventListener("touchcancel", e => {
+  // cancel = drop everything without firing a shot
+  for (const t of e.changedTouches) {
+    if (t.identifier === kickTouchId) {
+      kickTouchId = null; touchKickHeld = false;
+      kickEl.classList.remove("pressed");
+      const pl = players.find(p => p.local);
+      if (pl) pl.carrying = false;
+    }
+    if (t.identifier === stickTouchId) {
+      stickTouchId = null; stickOrigin = null; touchVec = null;
+      nubEl.style.transform = "translate(0px, 0px)";
+      stickEl.style.visibility = "hidden";
+    }
+  }
+});
 
 function moveNub(t) {
   const dx = t.clientX - stickOrigin.x, dy = t.clientY - stickOrigin.y;
@@ -274,6 +288,7 @@ function moveNub(t) {
   touchVec = { x: nx * Math.min(1, cl / max * 1.4), y: ny * Math.min(1, cl / max * 1.4) };
 }
 addEventListener("keydown", e => {
+  if (e.target && e.target.tagName === "INPUT") return;  // typing a name, not playing
   if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
   const k = e.key.toLowerCase();
   keys[k] = true;
@@ -287,6 +302,11 @@ addEventListener("keydown", e => {
   }
 });
 addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
+addEventListener("blur", () => {
+  // a tab that loses focus must not keep keys stuck down
+  for (const k in keys) keys[k] = false;
+  touchKickHeld = false;
+});
 addEventListener("keydown", e => {
   if (e.key === "Escape" && state !== "menu") {
     state = "menu";
@@ -399,7 +419,9 @@ function createGame() {
     conn.on("data", m => hostOnData(conn, m));
     conn.on("error", e => setStatus("⚠ Connection error: " + e.type));
     conn.on("close", () => {
+      const gone = roomMeta.find(p => p.conn === conn);
       roomMeta = roomMeta.filter(p => p.conn !== conn);
+      if (gone) { players = players.filter(p => p.id !== gone.id); remoteInputs.delete(gone.id); }
       broadcastRoster();
     });
   });
@@ -442,16 +464,22 @@ function hostOnData(conn, m) {
     const me = { id: nextId++, name: String(m.name || "Player").slice(0, 16), team, conn };
     roomMeta.push(me);
     conn.send({ t: "joined", id: me.id, team });
+    // joining mid-match must still put a disc on the pitch
+    if (state === "play" || state === "goal") players.push(makePlayer(me.id, me.name, team, false));
     broadcastRoster();
   } else if (m.t === "in" && entry) {
     remoteInputs.set(entry.id, m);
   } else if (m.t === "name" && entry) {
     entry.name = String(m.name || "Player").slice(0, 16);
+    const pl = players.find(p => p.id === entry.id);
+    if (pl) pl.name = entry.name;
     broadcastRoster();
   } else if (m.t === "switch" && entry) {
     const other = entry.team === "blue" ? "red" : "blue";
     if (roomMeta.filter(p => p.team === other).length < 4) {
       entry.team = other;
+      const pl = players.find(p => p.id === entry.id);
+      if (pl) { pl.team = other; pl.color = TEAM_COLOR[other]; }
       broadcastRoster();
     }
   }
@@ -541,8 +569,6 @@ function hostStart() {
 function applyState(m) {
   if (!isHost) {
     if (!players.length) syncRosterPlayers();
-    if (m.tf) { fullTimeText = m.tf; state = "fulltime"; return; }
-    if (state === "fulltime") state = "play";
     for (const arr of m.p) {
       const p = players.find(pl => pl.id === arr[0]);
       if (!p) continue;
@@ -553,6 +579,9 @@ function applyState(m) {
     ball.pos.x = m.b[0]; ball.pos.y = m.b[1];
     ball.vel.x = m.b[2]; ball.vel.y = m.b[3];
     score.left = m.s[0]; score.right = m.s[1];
+    matchTime = m.mt;
+    if (m.tf) { fullTimeText = m.tf; state = "fulltime"; return; }
+    if (state === "fulltime") state = "play";
     if (m.g && !goalText) { beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140); }
     goalText = m.g;
     state = m.g ? "goal" : "play";
@@ -606,9 +635,11 @@ function collideCircles(a, b, e) {
 function wallCollide(body, e) {
   const hw = FW / 2, hh = FH / 2, r = body.r;
   let p = body.pos, v = body.vel;
-  const reflect = nx => {
+  const reflect = (nx, eOver) => {
+    const ee = eOver === undefined ? e : eOver;
     const vn = v.x * nx.x + v.y * nx.y;
-    if (vn > 0) { v.x -= (1 + e) * vn * nx.x; v.y -= (1 + e) * vn * nx.y; }
+    // normals point INSIDE, so a body moving into the wall has vn < 0
+    if (vn < 0) { v.x -= (1 + ee) * vn * nx.x; v.y -= (1 + ee) * vn * nx.y; }
   };
   // straight top/bottom walls (classic stadium: cornerRadius 0)
   if (p.y < -hh + r) { p.y = -hh + r; reflect({x:0,y:1}); }
@@ -620,15 +651,16 @@ function wallCollide(body, e) {
     if (p.x >  hw - r) { p.x =  hw - r; reflect({x:-1,y:0}); }
   } else if (body === ball) {
     // inside the goal recess: the net barely bounces (goalNet bCoef 0.1)
-    if (p.x < -hw - GOAL_DEPTH + r) { p.x = -hw - GOAL_DEPTH + r; reflect({x:1,y:0}); }
-    if (p.x >  hw + GOAL_DEPTH - r) { p.x =  hw + GOAL_DEPTH - r; reflect({x:-1,y:0}); }
+    if (p.x < -hw - GOAL_DEPTH + r) { p.x = -hw - GOAL_DEPTH + r; reflect({x:1,y:0}, E_NET); }
+    if (p.x >  hw + GOAL_DEPTH - r) { p.x =  hw + GOAL_DEPTH - r; reflect({x:-1,y:0}, E_NET); }
   }
 }
 
 function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
   const l = Math.hypot(ix, iy);
   if (l > 0) {
-    ix /= l; iy /= l;
+    // analog (touch) tilt gives proportional accel; only cap above full tilt
+    if (l > 1) { ix /= l; iy /= l; }
     pl.vel.x += ix * PLAYER_ACCEL;
     pl.vel.y += iy * PLAYER_ACCEL;
     if (len(pl.vel) > 0.35) pl.facing = { x: ix, y: iy };
@@ -665,13 +697,12 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
       pl.carrying = false;  // lost the ball while holding
     }
   }
-  return false;
 }
 
 function localInput(pl) {
   let ix = 0, iy = 0;
   if (pl.local && touchVec) {
-    ix = touchVec.x; iy = touchVec.y;
+    if (Math.hypot(touchVec.x, touchVec.y) > 0.25) { ix = touchVec.x; iy = touchVec.y; }
   } else {
     const WASD = [["w",0,-1],["s",0,1],["a",-1,0],["d",1,0]];
     const ARROWS = [["arrowup",0,-1],["arrowdown",0,1],["arrowleft",-1,0],["arrowright",1,0]];
@@ -689,7 +720,7 @@ function localInput(pl) {
 }
 
 function botInput(pl) {
-  const goal = { x: pl.team === "red" ? FW / 2 : -FW / 2, y: 0 };
+  const goal = { x: pl.team === "red" ? -FW / 2 : FW / 2, y: 0 };  // shoot where THEY score
   const toGoal = { x: goal.x - ball.pos.x, y: goal.y - ball.pos.y };
   const tl = Math.hypot(toGoal.x, toGoal.y) || 1;
   const kickDir = { x: toGoal.x / tl, y: toGoal.y / tl };
@@ -711,7 +742,8 @@ function getInput(pl) {
   if (pl.local) return localInput(pl);
   const ri = remoteInputs.get(pl.id);
   if (!ri) return [0, 0, false, false];
-  const kp = ri.kp;
+  // consume the kick pulse: it is a one-shot event, not a held state
+  const kp = ri.kp; ri.kp = false;
   return [ri.d[0], ri.d[1], kp, ri.kh];
 }
 
@@ -781,6 +813,7 @@ function packState() {
   return {
     t: "st",
     tf: state === "fulltime" ? fullTimeText : null,
+    mt: +matchTime.toFixed(2),
     p: players.map(p => [p.id, +p.pos.x.toFixed(1), +p.pos.y.toFixed(1),
                          +p.vel.x.toFixed(2), +p.vel.y.toFixed(2),
                          +p.facing.x.toFixed(2), +p.facing.y.toFixed(2)]),
@@ -901,7 +934,7 @@ function draw() {
   ctx.fillStyle = "#e89089"; ctx.textAlign = "left";
   ctx.fillText(score.right, sw / 2 + 18, 12 + 22);
   // match timer
-  const tm = Math.max(0, matchTime);
+  const tm = Math.ceil(Math.max(0, matchTime));
   ctx.fillStyle = "rgba(255,255,255,0.75)";
   ctx.font = "bold 18px 'Segoe UI', sans-serif";
   ctx.textAlign = "center";
@@ -942,10 +975,11 @@ function draw() {
 
   // full-time overlay
   const ft = document.getElementById("fulltime");
-  ft.style.display = state === "fulltime" ? "flex" : "none";
+  // class, not style.display: .hidden carries !important
+  ft.classList.toggle("hidden", state !== "fulltime");
   if (state === "fulltime") {
     document.getElementById("ftTitle").textContent = fullTimeText || "FULL TIME";
-    document.getElementById("btnAgain").style.display = isHost ? "" : "none";
+    document.getElementById("btnAgain").style.display = (isHost || mode !== "online") ? "" : "none";
   }
 }
 
@@ -1001,7 +1035,9 @@ function frame(t) {
       const me = players.find(p => p.local);
       if (me) sendInput(me);
     }
-    step();
+    // only the host (and offline modes) run the physics; a guest renders the
+    // authoritative snapshot instead of drifting away from it
+    if (isHost || mode !== "online") step();
     // host broadcasts state to all players
     if (isHost && (state === "play" || state === "goal" || state === "fulltime")) {
       const msg = packState();
