@@ -191,8 +191,6 @@ let goalTimer = 0, goalText = "";
 let matchEndsAt = 0, hiddenAt = 0;
 let matchEpoch = 0;   // matchEndsAt of the current match: stale input dies here
 let kickSeq = 0;      // phase counter: input from a previous phase dies here
-const lastTP = new Map();   // last tap total seen per player (absolute wire counts)
-const lastRL = new Map();   // last release total seen per player
 let matchTime = MATCH_TIME, fullTimeText = "";
 const remoteInputs = new Map(); // player id -> {d:[ix,iy], kp, kh}
 
@@ -220,6 +218,7 @@ function makePlayer(id, name, team, local) {
     id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
     r: PR, mass: PM, evQueue: [], tpTotal: 0, rlTotal: 0, pendingPress: false, noGrabUntil: 0,
+    sentTP: 0, sentRL: 0,
   };
 }
 
@@ -324,7 +323,9 @@ function endTouch(e) {
       // the tap completes here: grab + shot; a bare release shoots while carrying
       const owner = kickTouchOwner || players.find(p => p.local && !p.bot);
       if (owner) {
-        if (state !== "play") { owner.pendingPress = false; }
+        // another kick key still held (solo mode answers to both): keep carrying
+        if (holdsKick(owner)) { owner.pendingPress = false; }
+        else if (state !== "play") { owner.pendingPress = false; }
         else if (owner.pendingPress) {
           owner.pendingPress = false;
           owner.evQueue.push({ t: "tap", dir: { x: owner.facing.x, y: owner.facing.y } });
@@ -666,8 +667,6 @@ function hostOnData(conn, m) {
         pl.evQueue.length = 0;   // a cancelled event must not fire later
         pl.pendingPress = false;
       }
-      if (m.tp !== undefined) lastTP.set(entry.id, m.tp);   // resync wire counts
-      if (m.rl !== undefined) lastRL.set(entry.id, m.rl);
       remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, lastSeen: performance.now() });
       return;
     }
@@ -675,35 +674,18 @@ function hostOnData(conn, m) {
       const ri = remoteInputs.get(entry.id);
       if (ri) {
         // resuming after a gap: flush the zombie hold BEFORE the new input lands
-        var gapFlush = false;
         if (performance.now() - ri.lastSeen > 400) {
           if (pl) { dropBall(pl); pl.evQueue.length = 0; pl.pendingPress = false; }
-          gapFlush = true;
         }
         ri.d = m.d; ri.kh = !!m.kh;
         ri.lastSeen = performance.now();
       } else {
         remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh, lastSeen: performance.now() });
       }
-      // taps and releases travel as absolute totals: only the deltas over the
-      // last seen value become events (capped so a bad packet cannot spin)
+      // deltas become events right here (capped so a bad packet cannot spin)
       if (pl) {
-        if (m.tp !== undefined) {
-          const prev = lastTP.get(entry.id) || 0;
-          lastTP.set(entry.id, m.tp);
-          if (!gapFlush) {
-            for (let n = prev; n < Math.min(m.tp, prev + 4); n++)
-              pl.evQueue.push({ t: "tap", dir: null });
-          }
-        }
-        if (m.rl !== undefined) {
-          const prev = lastRL.get(entry.id) || 0;
-          lastRL.set(entry.id, m.rl);
-          if (!gapFlush) {
-            for (let n = prev; n < Math.min(m.rl, prev + 4); n++)
-              pl.evQueue.push({ t: "rel", dir: null });
-          }
-        }
+        if (m.tp) for (let n = 0; n < Math.min(m.tp, 4); n++) pl.evQueue.push({ t: "tap", dir: null });
+        if (m.rl) for (let n = 0; n < Math.min(m.rl, 4); n++) pl.evQueue.push({ t: "rel", dir: null });
       }
     }
   } else if (m.t === "name" && entry) {
@@ -928,19 +910,14 @@ let lastSent = "";
 // sendNeutral says "movement stopped" (stick cancelled, kick hold intact).
 function sendCancel(kh, me) {
   if (hostConn && hostConn.open && state === "play") {
-    // tp/rl resync the host's wire counts: an event cancelled before it was
-    // sent must not come back on the next packet
-    hostConn.send({ t: "in", d: [0, 0], kh, cancel: true,
-      tp: me ? me.tpTotal : 0, rl: me ? me.rlTotal : 0, e: matchEpoch, s: kickSeq });
+    if (me) { me.sentTP = me.tpTotal; me.sentRL = me.rlTotal; }
+    hostConn.send({ t: "in", d: [0, 0], kh, cancel: true, e: matchEpoch, s: kickSeq });
     lastSent = "";
   }
 }
 function sendNeutral(kh) {
   if (hostConn && hostConn.open && state === "play") {
-    const me = players.find(p => p.local && !p.bot);
-    // tp/rl ride along so the post-pause baseline resync cannot miss them
-    hostConn.send({ t: "in", d: [0, 0], kh, tp: me ? me.tpTotal : 0,
-      rl: me ? me.rlTotal : 0, e: matchEpoch, s: kickSeq });
+    hostConn.send({ t: "in", d: [0, 0], kh, e: matchEpoch, s: kickSeq });
     lastSent = "";
   }
 }
@@ -948,14 +925,17 @@ function sendNeutral(kh) {
 function sendInput(pl) {
   if (!hostConn || !hostConn.open) return;
   const [ix, iy, kh] = localInput(pl);
-  // taps and releases travel as ABSOLUTE totals: duplicate packets are
-  // idempotent and two taps between two sends cannot merge into one
-  const tp = pl.tpTotal, rl = pl.rlTotal;
-  const sig = ix + "," + iy + "," + (kh ? 1 : 0) + "," + tp + "," + rl;
+  // taps and releases travel as DELTAS since the last send: an event created
+  // while the host is in fulltime dies at the host (the packet is dropped),
+  // not as a stale tap in a queue, and two taps between sends cannot merge
+  const dtp = pl.tpTotal - (pl.sentTP || 0);
+  const drl = pl.rlTotal - (pl.sentRL || 0);
+  const sig = ix + "," + iy + "," + (kh ? 1 : 0) + "," + dtp + "," + drl;
   const now = performance.now();
   if (sig !== lastSent || now - (sendInput.t || 0) > 150) {
     lastSent = sig; sendInput.t = now;
-    hostConn.send({ t: "in", d: [ix, iy], kh: !!kh, tp, rl, e: matchEpoch, s: kickSeq });
+    pl.sentTP = pl.tpTotal; pl.sentRL = pl.rlTotal;
+    hostConn.send({ t: "in", d: [ix, iy], kh: !!kh, tp: dtp, rl: drl, e: matchEpoch, s: kickSeq });
   }
 }
 
@@ -1055,10 +1035,13 @@ function movePlayer(pl, ix, iy, kickHeld) {
           rest.push(ev);
           continue;
         }
+        if (guard-- <= 0) { rest.push(ev); continue; }   // guard BEFORE the grab
         pl.carrying = true;
         ball.owner = pl.id;
+      } else if (guard-- <= 0) {
+        rest.push(ev);
+        continue;
       }
-      if (guard-- <= 0) { rest.push(ev); continue; }
       ball.vel.x = dir.x * KICK_POWER + pl.vel.x * 0.5;
       ball.vel.y = dir.y * KICK_POWER + pl.vel.y * 0.5;
       dropBall(pl);
