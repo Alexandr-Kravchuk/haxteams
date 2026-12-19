@@ -625,7 +625,7 @@ function hostOnData(conn, m) {
     broadcastRoster();
   } else if (m.t === "in" && entry) {
     if (m.e !== matchEpoch) return;   // stale match or an ancient client tab
-    if (m.s !== undefined && m.s !== kickSeq) return;   // input from a previous phase
+    if (m.s !== kickSeq) return;   // input from a previous phase (or a legacy tab)
     if (state !== "play") return;     // input from the celebration dies here
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
@@ -633,6 +633,7 @@ function hostOnData(conn, m) {
       // an interrupt drops the ball unless a key still holds it
       if (pl && !m.kh) dropBall(pl);
       kickQueue.delete(entry.id);
+      upQueue.delete(entry.id);   // a cancelled release must not fire later
       remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, up: false, lastSeen: performance.now() });
       return;
     }
@@ -861,13 +862,13 @@ function applyState(m) {
     score.left = m.s[0]; score.right = m.s[1];
     if (Number.isFinite(m.mt)) matchTime = m.mt;
     if (m.tf) { fullTimeText = m.tf; state = "fulltime"; return; }
-    if (state === "fulltime") { resetTouch(); clearKickEvents(); newPhase(); state = "play"; }
+    if (state === "fulltime") { resetTouch(); clearKickEvents(); state = "play"; }
     if (m.g && !goalText) { beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140); }
     goalText = m.g;
     const wasGoal = state === "goal";
     state = m.g ? "goal" : "play";
     if (m.g) clearKickEvents();   // presses during the celebration die here
-    else if (wasGoal) { clearKickEvents(); newPhase(); }   // kickoff: dead time ends
+    else if (wasGoal) clearKickEvents();   // kickoff: dead time ends
   }
 }
 
