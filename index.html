@@ -252,7 +252,10 @@ let stickTouchOwner = null;  // which local player the joystick controls
 // pending kick events (pulse / release) queued on the Full Time screen must
 // not leak into the new match
 function clearKickEvents() {
-  for (const p of players) { p.evQueue.length = 0; p.pendingPress = false; }
+  for (const p of players) { p.evQueue.length = 0; p.pendingPress = false;
+    // an event created before the phase change but not sent yet must not
+    // arrive with the NEW phase ids: resync the delta baseline too
+    p.sentTP = p.tpTotal; p.sentRL = p.rlTotal; }
   // a press that began before the match (or during the celebration) must not
   // carry its hold into play either — keys AND the touch kick
   keys[" "] = false; keys["enter"] = false;
@@ -930,7 +933,9 @@ function sendInput(pl) {
   // not as a stale tap in a queue, and two taps between sends cannot merge
   const dtp = pl.tpTotal - (pl.sentTP || 0);
   const drl = pl.rlTotal - (pl.sentRL || 0);
-  const sig = ix + "," + iy + "," + (kh ? 1 : 0) + "," + dtp + "," + drl;
+  // the signature uses the MONOTONIC totals: two consecutive taps with the
+  // same movement and hold must not collapse into one packet signature
+  const sig = ix + "," + iy + "," + (kh ? 1 : 0) + "," + pl.tpTotal + "," + pl.rlTotal;
   const now = performance.now();
   if (sig !== lastSent || now - (sendInput.t || 0) > 150) {
     lastSent = sig; sendInput.t = now;
