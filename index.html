@@ -250,6 +250,9 @@ let stickTouchOwner = null;  // which local player the joystick controls
 // not leak into the new match
 function clearKickEvents() {
   for (const p of players) { p.kickPulse = 0; p.kickUp = false; }
+  // a press that began before the match (or during the celebration) must not
+  // carry its hold into play either
+  keys[" "] = false; keys["enter"] = false;
 }
 
 function resetTouch() {
@@ -825,7 +828,10 @@ function applyState(m) {
     lastSnapAt = performance.now();
     if (Number.isFinite(m.me)) matchEpoch = m.me;   // track the host's match epoch
     // leave the lobby overlay as soon as the match is running
-    if (!document.getElementById("lobby").classList.contains("hidden")) show(null);
+    if (!document.getElementById("lobby").classList.contains("hidden")) {
+      show(null);
+      clearKickEvents();   // a kick pressed in the lobby must not leak into play
+    }
     reconcilePlayers();
     for (const arr of m.p) {
       if (!Array.isArray(arr) || arr.length < 7 || !arr.slice(1).every(Number.isFinite)) continue;
@@ -844,6 +850,7 @@ function applyState(m) {
     if (m.g && !goalText) { beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140); }
     goalText = m.g;
     state = m.g ? "goal" : "play";
+    if (m.g) clearKickEvents();   // presses during the celebration die here
   }
 }
 
@@ -1113,10 +1120,10 @@ function step() {
   // goals: blue scores on the right, red on the left
   if (ball.pos.x < -FW / 2 - BR * 0.4 && Math.abs(ball.pos.y) < GOAL_HALF + BR * 0.6) {
     score.right++; goalText = "RED SCORES! 🔴";
-    state = "goal"; goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
+    state = "goal"; clearKickEvents(); goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
   } else if (ball.pos.x > FW / 2 + BR * 0.4 && Math.abs(ball.pos.y) < GOAL_HALF + BR * 0.6) {
     score.left++; goalText = "BLUE SCORES! 🔵";
-    state = "goal"; goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
+    state = "goal"; clearKickEvents(); goalTimer = 90; beep(440, 0.15); setTimeout(() => beep(660, 0.25), 140);
   }
 }
 
