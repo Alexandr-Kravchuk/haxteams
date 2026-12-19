@@ -222,6 +222,7 @@ function makePlayer(id, name, team, local) {
 }
 
 function resetKickoff() {
+  clearKickEvents();   // dead time: presses and holds do not cross the kickoff
   const blues = players.filter(p => p.team === "blue");
   const reds = players.filter(p => p.team === "red");
   blues.forEach((p, i) => { p.pos = {x: -SPAWN_DIST - i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:1,y:0}; p.carrying = false; });
@@ -251,8 +252,10 @@ let stickTouchOwner = null;  // which local player the joystick controls
 function clearKickEvents() {
   for (const p of players) { p.kickPulse = 0; p.kickUp = false; }
   // a press that began before the match (or during the celebration) must not
-  // carry its hold into play either
+  // carry its hold into play either — keys AND the touch kick
   keys[" "] = false; keys["enter"] = false;
+  touchKickHeld = false; kickTouchId = null; kickTouchOwner = null;
+  kickEl.classList.remove("pressed");
 }
 
 function resetTouch() {
@@ -353,12 +356,12 @@ function moveNub(t) {
   touchVec = { x: nx * Math.min(1, cl / max * 1.4), y: ny * Math.min(1, cl / max * 1.4) };
 }
 addEventListener("keydown", e => {
+  if (e.repeat) return;            // auto-repeat must not revive a cleared hold
   if (e.target && e.target.tagName === "INPUT") return;  // typing a name, not playing
   if ((state === "play" || state === "goal" || state === "fulltime") &&
       ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
   const k = e.key.toLowerCase();
   keys[k] = true;
-  if (e.repeat) return;            // auto-repeat must not re-fire the kick pulse
   if (e.key === " " || e.key === "Enter") {
     // per-team scheme first, bots never take keyboard impulses, and a lone
     // local player answers to BOTH keys
@@ -613,6 +616,7 @@ function hostOnData(conn, m) {
     broadcastRoster();
   } else if (m.t === "in" && entry) {
     if (m.e !== matchEpoch) return;   // stale match or an ancient client tab
+    if (state !== "play") return;     // input from the celebration dies here
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
