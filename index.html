@@ -94,6 +94,11 @@
   <button id="btnPvp">👥 1 vs 1 (one keyboard)</button>
   <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (hold = stick, release = shoot) &nbsp;|&nbsp; <b>Red:</b> ← ↑ ↓ → + <b>Enter</b></div>
   <button id="btnBot">🤖 vs Bot</button>
+  <div class="sub">Or join by code:</div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <input id="codeInput" placeholder="ABCDE" maxlength="5" style="padding:10px 12px;border-radius:10px;border:1px solid #5a7184;background:#16202b;color:#eaf2f8;width:110px;text-align:center;font-size:16px;text-transform:uppercase">
+    <button id="btnCodeJoin" style="background:#2e8b57">Join</button>
+  </div>
   <div class="keys"><b>Blue:</b> W A S D + <b>Space</b> (hold = stick the ball, release = shoot)</div>
 </div>
 
@@ -166,6 +171,12 @@ const TEAM_STROKE = { blue: "#05587a", red: "#9c3f30" };
 // --- state ---
 let mode = null;            // 'pvp' | 'bot' | 'online'
 let state = "menu";         // menu | play | goal | fulltime (lobby/join are overlays)
+// localStorage can throw (private mode, blocked cookies): never let it kill boot
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+
 let players = [];           // {id, name, team, color, pos, vel, facing, kickPulse, local, bot}
 const ball = { pos: {x:0,y:0}, vel: {x:0,y:0}, r: BR, mass: BM, owner: null };
 // goal posts are physical discs in haxball (trait goalPost: radius 8, invMass 0, bCoef 0.5)
@@ -375,9 +386,9 @@ function myName() {
         ? document.getElementById("joinName")
         : document.getElementById("nameInput"));
   return el.value.trim() || "Player";
-}document.getElementById("nameInput").value = localStorage.getItem("haxteams-name") || "";
+}document.getElementById("nameInput").value = store.get("haxteams-name") || "";
 document.getElementById("nameInput").addEventListener("change", e => {
-  localStorage.setItem("haxteams-name", e.target.value.trim());
+  store.set("haxteams-name", e.target.value.trim());
   if (isHost && roomMeta.length) {
     roomMeta[0].name = myName();
     const pl = players.find(p => p.id === myId);
@@ -388,16 +399,22 @@ document.getElementById("nameInput").addEventListener("change", e => {
   }
 });
 document.getElementById("joinName").addEventListener("change", e => {
-  localStorage.setItem("haxteams-name", e.target.value.trim());
+  store.set("haxteams-name", e.target.value.trim());
 });
 document.getElementById("joinName").addEventListener("keydown", e => {
   if (e.key === "Enter") document.getElementById("btnJoin").click();
 });
 document.getElementById("btnJoin").onclick = () => {
   const name = document.getElementById("joinName").value.trim();
-  localStorage.setItem("haxteams-name", name);
+  store.set("haxteams-name", name);
   initAudio();
   connect(pendingRoom, name || "Player");
+};
+document.getElementById("btnCodeJoin").onclick = () => {
+  const code = document.getElementById("codeInput").value.trim().toUpperCase();
+  if (!code) return;
+  initAudio();
+  connect(code, myName());
 };
 
 // --- offline modes ---
@@ -540,9 +557,9 @@ function hostOnData(conn, m) {
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
-      if (pl) dropBall(pl);
+      if (pl && !m.kh) dropBall(pl);
       kickQueue.delete(entry.id);
-      remoteInputs.set(entry.id, { d: [0, 0], kh: false, lastSeen: performance.now() });
+      remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, lastSeen: performance.now() });
       return;
     }
     if (Array.isArray(m.d) && m.d.length === 2 && isFinite(m.d[0]) && isFinite(m.d[1])) {
@@ -765,7 +782,9 @@ function applyState(m) {
 let lastSent = "";
 function sendCancel() {
   if (hostConn && hostConn.open) {
-    hostConn.send({ t: "in", d: [0, 0], kp: false, kh: false, cancel: true });
+    // kh reflects the finger state: a cancelled stick must not drop a ball
+    // that the KICK touch is still holding
+    hostConn.send({ t: "in", d: [0, 0], k: 0, kh: touchKickHeld, cancel: true });
     lastSent = "";
   }
 }
@@ -1317,7 +1336,7 @@ let pendingRoom = null;
   const m = location.hash.match(/room=([A-Za-z0-9]+)/);
   if (m) {
     pendingRoom = m[1].toUpperCase();
-    document.getElementById("joinName").value = localStorage.getItem("haxteams-name") || "";
+    document.getElementById("joinName").value = store.get("haxteams-name") || "";
     show("join");
     setTimeout(() => document.getElementById("joinName").focus(), 50);
   }
