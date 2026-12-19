@@ -20,7 +20,7 @@
   .overlay .sub { color: #9fb3c8; margin-bottom: 12px; }
   .overlay button {
     font-size: 20px; padding: 14px 34px; border-radius: 12px; border: 0;
-    background: #2e8b57; color: white; cursor: pointer; min-width: 340px;
+    background: #2e8b57; color: white; cursor: pointer; min-width: min(340px, 86vw);
     transition: background .15s;
   }
   .overlay button:hover { background: #37a566; }
@@ -78,6 +78,11 @@
 <div id="fulltime" class="overlay hidden">
   <h1 id="ftTitle">FULL TIME</h1>
   <button id="btnAgain">▶️ Play again</button>
+</div>
+<div id="hostleft" class="overlay hidden">
+  <h1>The host left</h1>
+  <p>The room is gone — this match is over.</p>
+  <button id="btnHostBack">← Back to menu</button>
 </div>
 
 <div id="menu" class="overlay">
@@ -206,6 +211,7 @@ function resetKickoff() {
   blues.forEach((p, i) => { p.pos = {x: -SPAWN_DIST - i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:1,y:0}; p.carrying = false; });
   reds.forEach((p, i) => { p.pos = {x: SPAWN_DIST + i * 50, y: 0}; p.vel = {x:0,y:0}; p.facing = {x:-1,y:0}; p.carrying = false; });
   ball.pos = {x:0,y:0}; ball.vel = {x:0,y:0};
+  ball.owner = null;
 }
 
 // --- input ---
@@ -292,10 +298,11 @@ function moveNub(t) {
 }
 addEventListener("keydown", e => {
   if (e.target && e.target.tagName === "INPUT") return;  // typing a name, not playing
-  if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
+  if ((state === "play" || state === "goal" || state === "fulltime") &&
+      ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) e.preventDefault();
   const k = e.key.toLowerCase();
-  if (e.repeat) return;            // auto-repeat must not re-fire the kick pulse
   keys[k] = true;
+  if (e.repeat) return;            // auto-repeat must not re-fire the kick pulse
   if (e.key === " ") {
     const pl = players.find(p => p.local && p.team === "blue");
     if (pl) pl.kickPressed = true;
@@ -319,7 +326,11 @@ addEventListener("blur", () => {
 document.addEventListener("visibilitychange", () => {
   // a backgrounded tab throttles rAF: pause the match clock while hidden
   if (document.hidden) hiddenAt = performance.now();
-  else if (hiddenAt) { matchEndsAt += performance.now() - hiddenAt; hiddenAt = 0; }
+  else if (hiddenAt) {
+    matchEndsAt += performance.now() - hiddenAt;
+    hiddenAt = 0;
+    last = performance.now(); acc = 0;   // no catch-up stampede after unfreezing
+  }
 });
 addEventListener("keydown", e => {
   if (e.key === "Escape" && state !== "menu") {
@@ -345,7 +356,7 @@ function beep(freq, dur, vol = 0.12, type = "square") {
 
 // --- UI helpers ---
 function show(id) {
-  for (const el of ["menu", "lobby", "join"]) document.getElementById(el).classList.add("hidden");
+  for (const el of ["menu", "lobby", "join", "hostleft"]) document.getElementById(el).classList.add("hidden");
   if (id) document.getElementById(id).classList.remove("hidden");
 }
 function myName() {
@@ -406,7 +417,12 @@ document.getElementById("btnSwitch").onclick = () => {
     const me = roomMeta.find(p => p.id === myId);
     if (!me) return;
     const other = me.team === "blue" ? "red" : "blue";
-    if (roomMeta.filter(p => p.team === other).length < 4) { me.team = other; broadcastRoster(); }
+    if (roomMeta.filter(p => p.team === other).length < 4) {
+      me.team = other;
+      const pl = players.find(p => p.id === myId);
+      if (pl) rehome(pl, other);
+      broadcastRoster();
+    }
   } else if (hostConn && hostConn.open) {
     hostConn.send({ t: "switch" });
   }
@@ -422,6 +438,7 @@ function createGame() {
   show("lobby");
   setLobbyLink(code);
   setStatus("Creating room…");
+  document.getElementById("btnStart").disabled = true;   // no empty room yet
   peer = new Peer("hax" + code, { config: ICE });
   peer.on("open", () => {
     clearTimeout(connTimer);
@@ -431,10 +448,11 @@ function createGame() {
     roster = roomMeta.map(pub);
     renderLobby();
     setStartButton();
+    document.getElementById("btnStart").disabled = false;
     setStatus("");
   });
   peer.on("error", e => peerError(e));
-  peer.on("disconnected", () => peer.reconnect());
+  peer.on("disconnected", () => { if (!peer.destroyed) peer.reconnect(); });
   peer.on("connection", conn => {
     conn.on("data", m => hostOnData(conn, m));
     conn.on("error", e => setStatus("⚠ Connection error: " + e.type));
@@ -470,8 +488,9 @@ function genRoomId() {
   return s;
 }
 function setLobbyLink(code) {
-  document.getElementById("lobbyLink").textContent =
-    location.origin + location.pathname + "#room=" + code;
+  document.getElementById("lobbyLink").innerHTML =
+    escapeHtml(location.origin + location.pathname + "#room=" + code) +
+    '<br><span style="font-size:14px;opacity:.85">room code: ' + code + "</span>";
 }
 
 function hostOnData(conn, m) {
@@ -487,7 +506,7 @@ function hostOnData(conn, m) {
     // joining mid-match must still put a disc on the pitch, on their own half
     if (state === "play" || state === "goal") {
       const np = makePlayer(me.id, me.name, team, false);
-      np.pos.x = team === "blue" ? -FW / 4 : FW / 4;
+      placeFree(np);
       players.push(np);
     }
     broadcastRoster();
@@ -506,7 +525,7 @@ function hostOnData(conn, m) {
     if (roomMeta.filter(p => p.team === other).length < 4) {
       entry.team = other;
       const pl = players.find(p => p.id === entry.id);
-      if (pl) { pl.team = other; pl.color = TEAM_COLOR[other]; }
+      if (pl) rehome(pl, other);
       broadcastRoster();
     }
   }
@@ -521,13 +540,18 @@ function connect(roomId, name) {
   setStatus("Connecting…");
   peer = new Peer({ config: ICE });
   peer.on("open", () => {
-    clearTimeout(connTimer);
+    if (hostConn && hostConn.open) return;   // broker reconnect: keep the live channel
     hostConn = peer.connect("hax" + roomId, { reliable: true });
     hostConn.on("open", () => { setStatus(""); hostConn.send({ t: "join", name: name || myName() }); });
     hostConn.on("data", onNet);
-    hostConn.on("close", () => { if (state === "lobby") setStatus("⚠ Host left the game."); });
+    hostConn.on("close", () => {
+      if (state === "lobby") { setStatus("⚠ Host left the game."); return; }
+      // mid-match the host vanished: say so instead of freezing on the last frame
+      if (state !== "menu") { leaveSession(); show("hostleft"); }
+    });
   });
   peer.on("error", e => peerError(e));
+  peer.on("disconnected", () => { if (!peer.destroyed) peer.reconnect(); });
   peer.on("disconnected", () => peer.reconnect());
   // if we never reach the host, say so instead of spinning forever
   connTimer = setTimeout(() => {
@@ -548,6 +572,7 @@ function peerError(e) {
 function onNet(m) {
   if (m.t === "joined") {
     myId = m.id;
+    clearTimeout(connTimer);
     setStartButton();
     setStatus("");
   } else if (m.t === "full") {
@@ -569,19 +594,40 @@ function reconcilePlayers() {
     let p = players.find(pl => pl.id === r.id);
     if (!p) {
       p = makePlayer(r.id, r.name, r.team, r.id === myId);
-      p.pos.x = r.team === "blue" ? -FW / 4 : FW / 4;   // never spawn on the ball
-      p.pos.y = 0;
+      placeFree(p);   // never spawn on the ball or on a teammate
       players.push(p);
     }
     if (p.team !== r.team) { p.team = r.team; p.color = TEAM_COLOR[r.team]; }
     p.name = r.name;
   }
   players = players.filter(p => roster.some(r => r.id === p.id));
+  if (ball.owner !== null && !players.some(p => p.id === ball.owner)) ball.owner = null;
+}
+
+// pick a free spot on the player's own half (no overlap with discs or ball)
+function placeFree(p) {
+  const bx = p.team === "blue" ? -FW / 4 : FW / 4;
+  for (const y of [0, 60, -60, 120, -120]) {
+    const free = Math.hypot(ball.pos.x - bx, ball.pos.y - y) > BR + PR + 4 &&
+      players.every(o => o === p || Math.hypot(o.pos.x - bx, o.pos.y - y) > PR * 2.2);
+    if (free) { p.pos.x = bx; p.pos.y = y; return; }
+  }
+  p.pos.x = bx; p.pos.y = 0;
+}
+
+// move a disc to the other half after a mid-match team switch
+function rehome(pl, team) {
+  pl.team = team; pl.color = TEAM_COLOR[team];
+  pl.pos.x = team === "blue" ? -FW / 4 : FW / 4;
+  pl.pos.y = 0; pl.vel = {x:0,y:0};
+  pl.facing = { x: team === "blue" ? 1 : -1, y: 0 };
+  if (ball.owner === pl.id) ball.owner = null;
 }
 
 // drop everything a room leaves behind (Esc / mode switch), so a stale room
 // can never receive snapshots of a new local match
 function leaveSession() {
+  ball.owner = null;
   if (peer) { peer.destroy(); peer = null; }
   hostConn = null;
   roomMeta = [];
@@ -607,6 +653,7 @@ function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": 
 function setStatus(s) { document.getElementById("lobbyStatus").textContent = s; }
 
 function hostStart() {
+  if (!roomMeta.length) return;    // room not ready: nothing to start
   players = roomMeta.map(r => makePlayer(r.id, r.name, r.team, r.id === myId));
   score = { left: 0, right: 0 };
   matchTime = MATCH_TIME;
@@ -619,6 +666,7 @@ function hostStart() {
 
 function applyState(m) {
   if (!isHost) {
+    if (!Array.isArray(m.p) || !Array.isArray(m.b) || !Array.isArray(m.s)) return;
     // leave the lobby overlay as soon as the match is running
     if (!document.getElementById("lobby").classList.contains("hidden")) show(null);
     reconcilePlayers();
@@ -708,7 +756,7 @@ function wallCollide(body, e) {
   }
 }
 
-function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
+function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir) {
   const l = Math.hypot(ix, iy);
   if (l > 0) {
     // analog (touch) tilt gives proportional accel; only cap above full tilt
@@ -731,10 +779,10 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
   const dx = ball.pos.x - pl.pos.x, dy = ball.pos.y - pl.pos.y;
   const dist = Math.hypot(dx, dy);
 
-  // haxball kick: press → the ball sticks to you; release → you shoot it.
+  // haxball kick: press OR hold → the ball sticks to you; release → you shoot it.
   // One owner at a time: ball.owner settles simultaneous grabs.
-  if (kickPressed && dist < KICK_REACH + 4 && !pl.carrying &&
-      (!ball.owner || ball.owner === pl.id)) {
+  if ((kickPressed || kickHeld) && dist < KICK_REACH + 4 && !pl.carrying &&
+      (ball.owner === null || ball.owner === pl.id)) {
     pl.carrying = true;
     ball.owner = pl.id;
     beep(180, 0.06, 0.08);
@@ -742,8 +790,9 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld) {
   if (pl.carrying) {
     if (!kickHeld) {
       // release = shot in the facing direction
-      ball.vel.x = pl.facing.x * KICK_POWER + pl.vel.x * 0.5;
-      ball.vel.y = pl.facing.y * KICK_POWER + pl.vel.y * 0.5;
+      const dir = kickDir || pl.facing;
+      ball.vel.x = dir.x * KICK_POWER + pl.vel.x * 0.5;
+      ball.vel.y = dir.y * KICK_POWER + pl.vel.y * 0.5;
       pl.carrying = false;
       if (ball.owner === pl.id) ball.owner = null;
       beep(180, 0.08, 0.1);
@@ -795,7 +844,7 @@ function botInput(pl) {
   const ballDist = Math.hypot(ball.pos.x - pl.pos.x, ball.pos.y - pl.pos.y);
   if (ballDist < KICK_REACH + 2) {
     pl.facing = { x: kickDir.x, y: kickDir.y };   // shoot where THEY score
-    return [ix, iy, true, false];
+    return [ix, iy, true, false, kickDir];
   }
   if (ballDist < 60 && len(pl.vel) < 0.5) return [ix, iy, false, true];
   return [ix, iy, false, false];
@@ -816,7 +865,11 @@ function step() {
   if (state === "goal") {
     if (isHost || mode !== "online") {
       goalTimer--;
-      if (goalTimer <= 0) { resetKickoff(); state = "play"; goalText = ""; }
+      if (goalTimer <= 0) {
+        goalText = "";
+        if (matchTime <= 0) { endMatch(); return; }   // siren sounded mid-celebration
+        resetKickoff(); state = "play";
+      }
     }
     return;
   }
@@ -829,8 +882,8 @@ function step() {
   }
 
   for (const pl of players) {
-    const [ix, iy, kp, kh] = getInput(pl);
-    movePlayer(pl, ix, iy, kp, kh);
+    const [ix, iy, kp, kh, kd] = getInput(pl);
+    movePlayer(pl, ix, iy, kp, kh, kd);
   }
 
   ball.vel.x *= BALL_FRICTION;
@@ -844,11 +897,10 @@ function step() {
       collideCircles(players[i], players[j], E_PLAYER_PLAYER);
     }
     if (!players[i].carrying) collideCircles(players[i], ball, E_PLAYER_BALL);
-    for (const post of POSTS) {
-      collideCircles(players[i], post, E_POST);
-      collideCircles(ball, post, E_POST);
-    }
   }
+  for (const post of POSTS) collideCircles(ball, post, E_POST);
+  // contacts can push a disc out while solving: re-check walls afterwards
+  for (const pl of players) wallCollide(pl, E_WALL_PLAYER);
   wallCollide(ball, E_WALL_BALL);
 
   // goals: blue scores on the right, red on the left
@@ -867,10 +919,17 @@ function endMatch() {
                : "FULL TIME — DRAW!";
   state = "fulltime";
 }
+document.getElementById("btnHostBack").onclick = () => {
+  leaveSession();
+  state = "menu";
+  show("menu");
+};
 document.getElementById("btnAgain").onclick = () => {
   score = { left: 0, right: 0 };
   matchTime = MATCH_TIME;
   matchEndsAt = performance.now() + MATCH_TIME * 1000;
+  remoteInputs.clear();
+  kickQueue.clear();
   // rebuild the lineup from the roster: late joiners get a disc, leavers drop off
   if (isHost && mode === "online" && roomMeta.length) {
     players = roomMeta.map(r => makePlayer(r.id, r.name, r.team, r.id === myId));
