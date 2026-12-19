@@ -240,6 +240,7 @@ document.addEventListener("click", e => {
 const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
 let touchVec = null;      // analog movement from the virtual joystick
 let touchKickHeld = false;
+let kickTouchOwner = null;   // which local player the KICK touch controls
 
 const stickEl = document.getElementById("stick");
 const nubEl = document.getElementById("nub");
@@ -262,6 +263,8 @@ touchEl.addEventListener("touchstart", e => {
       // right half only: tap = kick, hold = carry the ball
       kickTouchId = t.identifier;
       touchKickHeld = true;
+      // one physical kick button on a shared screen: it belongs to one player
+      kickTouchOwner = players.find(p => p.local && !p.bot) || null;
       kickEl.classList.add("pressed");
       const pl = players.find(p => p.local);
       if (pl) pl.kickPulse++;
@@ -282,12 +285,11 @@ function endTouch(e) {
       const wasHeld = touchKickHeld;   // was this touch holding anything?
       kickTouchId = null; touchKickHeld = false;
       kickEl.classList.remove("pressed");
-      // fire the shot only for players whose hold THIS release ended
-      if (wasHeld) {
-        for (const pl of players) {
-          if (pl.local && !pl.bot && !holdsKick(pl)) pl.kickUp = true;
-        }
+      // fire the shot only for the player this touch was holding
+      if (wasHeld && kickTouchOwner && !holdsKick(kickTouchOwner)) {
+        kickTouchOwner.kickUp = true;
       }
+      kickTouchOwner = null;
     }
   }
 }
@@ -299,8 +301,8 @@ touchEl.addEventListener("touchcancel", e => {
     if (t.identifier === kickTouchId) {
       kickCancelled = true;
       kickTouchId = null; touchKickHeld = false;
-      const pl = players.find(p => p.local);
-      if (pl) { dropBall(pl); pl.kickPulse = 0; }
+      const pl = kickTouchOwner || players.find(p => p.local && !p.bot);
+      if (pl) { dropBall(pl); pl.kickPulse = 0; pl.kickUp = false; }
       kickEl.classList.remove("pressed");
     }
     if (t.identifier === stickTouchId) {
@@ -956,7 +958,7 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
 // does this player's kick hold survive right now? mirrors localInput's
 // key mapping so keyup/touchend fire a release only when the hold truly ends
 function holdsKick(pl) {
-  return touchKickHeld ||
+  return (kickTouchOwner === pl && touchKickHeld) ||
     (pl.local && mode !== "pvp" && (keys[" "] || keys["enter"])) ||
     (pl.team === "blue" ? !!keys[" "] : !!keys["enter"]);
 }
