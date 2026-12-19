@@ -196,7 +196,7 @@ const ICE = { iceServers: [
 ] };
 const CONNECT_TIMEOUT_MS = 10000;
 let peer = null, myId = null, roster = [], isHost = false, connTimer = 0;
-let tearingDown = false, lastSnapAt = 0;
+let tearingDown = false, lastSnapAt = 0, watchdogShown = false, cancelPending = false;
 let hostConn = null;    // client side: the connection to the host
 let roomMeta = [];      // host side: [{id, name, team, conn}] (host = id 0, conn null)
 let nextId = 1;
@@ -282,6 +282,7 @@ touchEl.addEventListener("touchcancel", e => {
       kickEl.classList.remove("pressed");
       const pl = players.find(p => p.local);
       if (pl) { dropBall(pl); pl.kickPressed = false; }
+      cancelPending = true;   // cancel, not a shot
     }
     if (t.identifier === stickTouchId) {
       stickTouchId = null; stickOrigin = null; touchVec = null;
@@ -307,12 +308,10 @@ addEventListener("keydown", e => {
   const k = e.key.toLowerCase();
   keys[k] = true;
   if (e.repeat) return;            // auto-repeat must not re-fire the kick pulse
-  if (e.key === " ") {
-    const pl = players.find(p => p.local && p.team === "blue");
-    if (pl) pl.kickPressed = true;
-  }
-  if (e.key === "Enter") {
-    const pl = players.find(p => p.local && p.team === "red");
+  if (e.key === " " || e.key === "Enter") {
+    // per-team scheme first; a lone local player answers to BOTH keys
+    const pl = players.find(p => p.local && p.team === (e.key === " " ? "blue" : "red")) ||
+               players.find(p => p.local);
     if (pl) pl.kickPressed = true;
   }
 });
@@ -325,6 +324,7 @@ addEventListener("blur", () => {
   stickEl.style.visibility = "hidden";
   kickEl.classList.remove("pressed");
   for (const p of players) if (p.local) { dropBall(p); p.kickPressed = false; }
+  cancelPending = true;   // tell the host: this release was a cancel, not a shot
 });
 document.addEventListener("visibilitychange", () => {
   // a backgrounded tab throttles rAF: pause the match clock while hidden
@@ -526,11 +526,25 @@ function hostOnData(conn, m) {
     broadcastRoster();
   } else if (m.t === "in" && entry) {
     // validate: a malformed packet must not kill the host's frame loop
+    const pl = players.find(p => p.id === entry.id);
+    if (m.cancel) {
+      if (pl) dropBall(pl);
+      kickQueue.delete(entry.id);
+      remoteInputs.set(entry.id, { d: [0, 0], kh: false, lastSeen: performance.now() });
+      return;
+    }
     if (Array.isArray(m.d) && m.d.length === 2 && isFinite(m.d[0]) && isFinite(m.d[1])) {
       const ri = remoteInputs.get(entry.id);
-      if (ri) { ri.d = m.d; ri.kh = !!m.kh; }
-      else remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh, lastSeen: performance.now() });
-      remoteInputs.get(entry.id).lastSeen = performance.now();
+      if (ri) {
+        // resuming after a gap: flush the zombie hold BEFORE the new input lands
+        if (performance.now() - ri.lastSeen > 400) {
+          if (pl) dropBall(pl);
+          kickQueue.delete(entry.id);
+        }
+        ri.d = m.d; ri.kh = !!m.kh; ri.lastSeen = performance.now();
+      } else {
+        remoteInputs.set(entry.id, { d: m.d, kh: !!m.kh, lastSeen: performance.now() });
+      }
     }
     if (m.kp) kickQueue.set(entry.id, (kickQueue.get(entry.id) || 0) + 1);
   } else if (m.t === "name" && entry) {
@@ -737,6 +751,13 @@ function applyState(m) {
 let lastSent = "";
 function sendInput(pl) {
   if (!hostConn || !hostConn.open) return;
+  if (cancelPending) {
+    // blur / touchcancel: the host must drop the ball, not fire a shot
+    cancelPending = false;
+    lastSent = "";
+    hostConn.send({ t: "in", d: [0, 0], kp: false, kh: false, cancel: true });
+    return;
+  }
   const [ix, iy, kp, kh] = localInput(pl);
   const sig = ix + "," + iy + "," + (kp ? 1 : 0) + "," + (kh ? 1 : 0);
   const now = performance.now();
@@ -1258,8 +1279,10 @@ function frame(t) {
       if (lost && el.classList.contains("hidden") && state !== "fulltime") {
         el.querySelector("h1").textContent = "Connection lost";
         el.classList.remove("hidden");
-      } else if (!lost && !el.classList.contains("hidden")) {
+        watchdogShown = true;
+      } else if (watchdogShown && !lost && !el.classList.contains("hidden")) {
         el.classList.add("hidden");
+        watchdogShown = false;
       }
     }
   }
