@@ -189,6 +189,7 @@ const POSTS = [
 let score = { left: 0, right: 0 };
 let goalTimer = 0, goalText = "";
 let matchEndsAt = 0, hiddenAt = 0;
+let matchEpoch = 0;   // matchEndsAt of the current match: stale input dies here
 const kickQueue = new Map();   // id -> pending kick pulses (one-shot events)
 let matchTime = MATCH_TIME, fullTimeText = "";
 const remoteInputs = new Map(); // player id -> {d:[ix,iy], kp, kh}
@@ -316,7 +317,10 @@ touchEl.addEventListener("touchcancel", e => {
       kickTouchId = null; touchKickHeld = false;
       const pl = kickTouchOwner || players.find(p => p.local && !p.bot);
       // drop only if this release ended their hold (a key may still hold)
-      if (pl && !holdsKick(pl)) { dropBall(pl); pl.kickPulse = 0; }
+      if (pl) {
+        if (!holdsKick(pl)) { dropBall(pl); pl.kickPulse = 0; }
+        pl.kickUp = false;   // an interrupt cancels a queued release too
+      }
       kickEl.classList.remove("pressed");
     }
     if (t.identifier === stickTouchId) {
@@ -471,6 +475,7 @@ function startLocal(m) {
   score = { left: 0, right: 0 };
   matchTime = MATCH_TIME;
   matchEndsAt = performance.now() + MATCH_TIME * 1000;
+  matchEpoch = matchEndsAt;
   resetKickoff();
   show(null);
   state = "play";
@@ -597,6 +602,7 @@ function hostOnData(conn, m) {
     }
     broadcastRoster();
   } else if (m.t === "in" && entry) {
+    if (m.e !== undefined && m.e !== matchEpoch) return;   // input from a previous match
     // validate: a malformed packet must not kill the host's frame loop
     const pl = players.find(p => p.id === entry.id);
     if (m.cancel) {
@@ -796,6 +802,7 @@ function hostStart() {
   score = { left: 0, right: 0 };
   matchTime = MATCH_TIME;
   matchEndsAt = performance.now() + MATCH_TIME * 1000;
+  matchEpoch = matchEndsAt;
   resetKickoff();
   show(null);
   state = "play";
@@ -808,6 +815,7 @@ function applyState(m) {
     if (m.b.length < 4 || !m.b.every(Number.isFinite) ||
         m.s.length < 2 || !Number.isFinite(m.s[0]) || !Number.isFinite(m.s[1])) return;
     lastSnapAt = performance.now();
+    if (Number.isFinite(m.me)) matchEpoch = m.me;   // track the host's match epoch
     // leave the lobby overlay as soon as the match is running
     if (!document.getElementById("lobby").classList.contains("hidden")) show(null);
     reconcilePlayers();
@@ -857,7 +865,7 @@ function sendInput(pl) {
   const now = performance.now();
   if (k > 0 || up || sig !== lastSent || now - (sendInput.t || 0) > 150) {
     lastSent = sig; sendInput.t = now;
-    hostConn.send({ t: "in", d: [ix, iy], k, kh: !!kh, up: !!up });
+    hostConn.send({ t: "in", d: [ix, iy], k, kh: !!kh, up: !!up, e: matchEpoch });
   }
 }
 
@@ -1136,6 +1144,7 @@ document.getElementById("btnAgain").onclick = () => {
   goalText = "";   // a stale goal banner would freeze the guests in "goal"
   matchTime = MATCH_TIME;
   matchEndsAt = performance.now() + MATCH_TIME * 1000;
+  matchEpoch = matchEndsAt;
   remoteInputs.clear();
   kickQueue.clear();
   // rebuild the lineup from the roster: late joiners get a disc, leavers drop off
@@ -1149,6 +1158,7 @@ document.getElementById("btnAgain").onclick = () => {
 function packState() {
   return {
     t: "st",
+    me: matchEndsAt,   // match epoch: late input from a previous match dies here
     tf: state === "fulltime" ? fullTimeText : null,
     mt: +matchTime.toFixed(2),
     p: players.map(p => [p.id, +p.pos.x.toFixed(1), +p.pos.y.toFixed(1),
