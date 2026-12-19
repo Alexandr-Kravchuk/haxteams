@@ -1072,11 +1072,12 @@ function movePlayer(pl, ix, iy, kickHeld) {
       dropBall(pl);   // hold lost without a release event: drop, no shot
       pl.pendingPress = false;   // the stale tap must not fire on a later approach
     } else if (dist < KICK_REACH + 6) {
-      // stick the ball firmly in front of the player
-      const tx = pl.pos.x + pl.facing.x * (PR + BR + 2);
-      const ty = pl.pos.y + pl.facing.y * (PR + BR + 2);
-      ball.vel.x = (tx - ball.pos.x) * 0.5 + pl.vel.x;
-      ball.vel.y = (ty - ball.pos.y) * 0.5 + pl.vel.y;
+      // stick the ball firmly in front of the player: PINNED position and the
+      // player's velocity, or a moving player's stick velocity outruns the disc
+      ball.pos.x = pl.pos.x + pl.facing.x * (PR + BR + 2);
+      ball.pos.y = pl.pos.y + pl.facing.y * (PR + BR + 2);
+      ball.vel.x = pl.vel.x;
+      ball.vel.y = pl.vel.y;
     } else {
       dropBall(pl);  // lost the ball while holding
       pl.pendingPress = false;
