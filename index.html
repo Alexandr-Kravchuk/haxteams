@@ -193,7 +193,6 @@ let matchEpoch = 0;   // matchEndsAt of the current match: stale input dies here
 let kickSeq = 0;      // phase counter: input from a previous phase dies here
 const upQueue = new Map();   // host-side release counts: taps must not merge
 const lastU = new Map();     // last release count seen per player (absolute u)
-const uFlush = new Map();    // players whose next u packet only resyncs lastU
 const kickQueue = new Map();   // id -> pending kick pulses (one-shot events)
 let matchTime = MATCH_TIME, fullTimeText = "";
 const remoteInputs = new Map(); // player id -> {d:[ix,iy], kp, kh}
@@ -221,7 +220,7 @@ function makePlayer(id, name, team, local) {
   return {
     id, name, team, color: TEAM_COLOR[team], local, carrying: false,
     pos: {x:0,y:0}, vel: {x:0,y:0}, facing: {x: team === "blue" ? 1 : -1, y: 0},
-    r: PR, mass: PM, kickPulse: 0, kickUp: 0, kickUpTotal: 0, noGrabUntil: 0,
+    r: PR, mass: PM, kickPulse: 0, kickUp: 0, kickUpTotal: 0, kickUpAt: 0, noGrabUntil: 0,
   };
 }
 
@@ -268,7 +267,6 @@ function newPhase() {
   kickSeq++;
   upQueue.clear();
   lastU.clear();      // a new match: release counts start from zero
-  uFlush.clear();
 }
 
 function resetTouch() {
@@ -328,6 +326,7 @@ function endTouch(e) {
       if (wasHeld && kickTouchOwner && !holdsKick(kickTouchOwner)) {
         kickTouchOwner.kickUp++;
         kickTouchOwner.kickUpTotal++;
+        kickTouchOwner.kickUpAt = performance.now();
       }
       kickTouchOwner = null;
     }
@@ -398,7 +397,7 @@ addEventListener("keyup", e => {
   keys[key] = false;
   if (!kickKey) return;
   for (const pl of holders) {
-    if (!holdsKick(pl)) { pl.kickUp++; pl.kickUpTotal++; }
+    if (!holdsKick(pl)) { pl.kickUp++; pl.kickUpTotal++; pl.kickUpAt = performance.now(); }
   }
 });
 addEventListener("blur", () => {
@@ -642,7 +641,6 @@ function hostOnData(conn, m) {
       if (pl && !m.kh) dropBall(pl);
       kickQueue.delete(entry.id);
       upQueue.delete(entry.id);   // a cancelled release must not fire later
-      uFlush.delete(entry.id);    // cancel resynced lastU: no adopt needed
       if (m.u !== undefined) lastU.set(entry.id, m.u);   // resync the wire count
       remoteInputs.set(entry.id, { d: [0, 0], kh: !!m.kh, up: false, lastSeen: performance.now() });
       return;
@@ -655,7 +653,6 @@ function hostOnData(conn, m) {
           if (pl) dropBall(pl);
           kickQueue.delete(entry.id);
           upQueue.delete(entry.id);   // a release that died with the pause dies too
-          uFlush.set(entry.id, performance.now());   // adopt the next u, no delta
         }
         ri.d = m.d; ri.kh = !!m.kh;
         ri.lastSeen = performance.now();
@@ -665,19 +662,17 @@ function hostOnData(conn, m) {
       // releases accumulate: two fast taps must give two shots, not one
       // releases are absolute counts: only the delta over lastU adds to the queue
       if (m.u !== undefined) {
-        const now = performance.now();
-        if (uFlush.has(entry.id) && now - uFlush.get(entry.id) < 150) {
-          uFlush.delete(entry.id);            // resync after a gap, no delta
-          lastU.set(entry.id, m.u);
-        } else {
-          const prev = lastU.get(entry.id) || 0;
-          lastU.set(entry.id, m.u);
-          const delta = Math.max(0, m.u - prev);
-          if (delta) upQueue.set(entry.id, (upQueue.get(entry.id) || 0) + delta);
+        const prev = lastU.get(entry.id) || 0;
+        lastU.set(entry.id, m.u);
+        const delta = Math.min(4, Math.max(0, m.u - prev));
+        if (delta) {
+          const q = upQueue.get(entry.id);
+          if (q) q.n += delta;
+          else upQueue.set(entry.id, { n: delta, at: performance.now() });
         }
       }
     }
-    if (m.k) kickQueue.set(entry.id, (kickQueue.get(entry.id) || 0) + m.k);
+    if (m.k) kickQueue.set(entry.id, (kickQueue.get(entry.id) || 0) + Math.min(m.k, 4));
   } else if (m.t === "name" && entry) {
     entry.name = String(m.name || "Player").slice(0, 16);
     const pl = players.find(p => p.id === entry.id);
@@ -990,7 +985,10 @@ function consumePress(pl) {
 }
 function consumeRelease(pl) {
   if (pl.local) pl.kickUp = Math.max(0, pl.kickUp - 1);
-  else upQueue.set(pl.id, Math.max(0, (upQueue.get(pl.id) || 0) - 1));
+  else {
+    const q = upQueue.get(pl.id);
+    if (q) { q.n--; if (q.n <= 0) upQueue.delete(pl.id); }
+  }
 }
 
 function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
@@ -1021,7 +1019,12 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
   // Presses and releases are COUNTS spent in pairs: a tap whose ball was out of
   // reach stays queued, two taps in one tick give two shots, and a lone
   // Space+Enter double press cannot leave a stray pulse behind.
-  let presses = kickPressed, releases = kickUp;
+  // presses and releases are COUNTS spent in pairs, capped so one bad packet
+  // cannot spin the tick: a tap out of reach stays queued, two taps in one tick
+  // give two shots, an orphan release expires before it can fire on a later grab
+  let presses = Math.min(kickPressed, 3);
+  let releases = Math.min(kickUp, 3);
+  if (releases > 0 && performance.now() - pl.kickUpAt > 600) releases = 0;
   while (presses > 0 && !pl.carrying && dist < KICK_REACH + 4 &&
          (ball.owner === null || ball.owner === pl.id)) {
     pl.carrying = true;
@@ -1068,6 +1071,12 @@ function movePlayer(pl, ix, iy, kickPressed, kickHeld, kickDir, kickUp) {
     } else {
       dropBall(pl);  // lost the ball while holding
     }
+  }
+  // an orphan release (not carrying, no press to pair it with) dies this tick:
+  // it must not fire on a later, unrelated grab
+  if (releases > 0 && presses === 0 && !pl.carrying) {
+    if (pl.local) pl.kickUp = 0;
+    else upQueue.delete(pl.id);
   }
 }
 
@@ -1139,7 +1148,9 @@ function getInput(pl) {
   }
   const kp = kickQueue.get(pl.id) || 0;   // COUNT
   if (!ri) return [0, 0, kp, false, null, 0];
-  const up = upQueue.get(pl.id) || 0;     // COUNT
+  const q = upQueue.get(pl.id);
+  // a release older than 600 ms is an orphan: it must not fire on a later grab
+  const up = (q && performance.now() - q.at < 600) ? q.n : 0;
   return [ri.d[0], ri.d[1], kp, ri.kh, null, up];
 }
 
