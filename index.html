@@ -380,12 +380,12 @@ function show(id) {
   if (id) document.getElementById(id).classList.remove("hidden");
 }
 function myName() {
-  const el = !document.getElementById("menu").classList.contains("hidden")
-    ? document.getElementById("nameInput")
-    : (!document.getElementById("join").classList.contains("hidden")
-        ? document.getElementById("joinName")
-        : document.getElementById("nameInput"));
-  return el.value.trim() || "Player";
+  // any visible name field wins; menus and join screens share the identity
+  for (const id of ["nameInput", "joinName"]) {
+    const v = document.getElementById(id).value.trim();
+    if (v) return v;
+  }
+  return store.get("haxteams-name") || "Player";
 }document.getElementById("nameInput").value = store.get("haxteams-name") || "";
 document.getElementById("nameInput").addEventListener("change", e => {
   store.set("haxteams-name", e.target.value.trim());
@@ -713,6 +713,7 @@ function leaveSession() {
   tearingDown = false;
   hostConn = null;
   roomMeta = [];
+  players = [];   // stale discs would keep old ids and a stale local flag
   remoteInputs.clear();
   kickQueue.clear();
   goalText = "";
@@ -784,7 +785,8 @@ function sendCancel() {
   if (hostConn && hostConn.open) {
     // kh reflects the finger state: a cancelled stick must not drop a ball
     // that the KICK touch is still holding
-    hostConn.send({ t: "in", d: [0, 0], k: 0, kh: touchKickHeld, cancel: true });
+    hostConn.send({ t: "in", d: [0, 0], k: 0,
+      kh: touchKickHeld || !!keys[" "] || !!keys["enter"], cancel: true });
     lastSent = "";
   }
 }
